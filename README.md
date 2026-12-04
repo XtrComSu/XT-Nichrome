@@ -4,6 +4,8 @@
 
 # XT-Nichrome (v1.25.0)
 
+[![M8ven Trust](https://m8ven.ai/badge/mcp/xtrcomsu/xt-nichrome)](https://m8ven.ai/mcp/xtrcomsu/xt-nichrome?s=readme)
+
 XT-Nichrome is a Linux service for driving real Chromium from a CLI, REST client, or MCP client. Use it to run browser tests against local fixtures, inspect pages through accessibility snapshots, and capture screenshots or PDFs. The optional **Ni-Cursor** displays a second pointer and guidance on supported Wayland desktops and in browser tabs.
 
 [Download](https://github.com/XtrComSu/XT-Nichrome/releases/latest) · [See it in action](#see-it-in-action) · [Quick start](#quick-start) · [Architecture](#architecture) · [MCP and REST](#mcp-and-rest) · [Benchmarks](#testing-and-benchmarks)
