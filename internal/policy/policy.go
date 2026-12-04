@@ -201,24 +201,50 @@ type EgressDecision struct {
 // CheckEgress validates a host:port that the egress component is about to
 // connect to. The destination is judged after DNS resolution by the caller via
 // CheckIPs; this function only handles origin policy.
+//
+// The scheme is INFERRED from the port, which is only reliable for the default
+// ports (80 -> http, 443 -> https). A CONNECT tunnel genuinely does not know the
+// application protocol, so inferring is the honest choice there: for an exact
+// host:port rule either scheme is accepted, because the rule already pinned the
+// destination precisely and an operator who wrote down a host and port meant it.
+// For a non-default port the inference falls back to http, so an
+// "https://host:8443" rule would never authorize anything; AcceptAnyScheme covers
+// that case for callers that know the real scheme.
 func (p *Policy) CheckEgress(host string, port int) EgressDecision {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if p.allowPublic && (port == 80 || port == 443) {
-		return EgressDecision{Allowed: true}
-	}
 	scheme := "http"
 	if port == 443 {
 		scheme = "https"
+	}
+	return p.checkEgress(host, port, scheme, true)
+}
+
+// CheckEgressScheme validates a host:port for a caller that knows the actual
+// application scheme. It is the correct entry point for a plain forwarded HTTP
+// request, where the scheme is in the request line rather than guessed from the
+// port.
+func (p *Policy) CheckEgressScheme(host string, port int, scheme string) EgressDecision {
+	return p.checkEgress(host, port, strings.ToLower(scheme), false)
+}
+
+// checkEgress is the shared implementation.
+//
+// allowAnyScheme is set only for the CONNECT path, which cannot know the inner
+// protocol: a tunnel is opaque, and requiring a scheme match would make every
+// https-on-a-custom-port rule unusable. It does NOT loosen the host or port
+// match, which is what actually bounds the destination.
+func (p *Policy) checkEgress(host string, port int, scheme string, allowAnyScheme bool) EgressDecision {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if p.allowPublic && (port == 80 || port == 443) {
+		return EgressDecision{Allowed: true}
 	}
 	for _, r := range p.rules {
 		if r.Host != host || r.Port != port {
 			continue
 		}
-		if schemeMatch(r.Scheme, scheme) {
+		if allowAnyScheme || schemeMatch(r.Scheme, scheme) {
 			return EgressDecision{Allowed: true}
 		}
 	}
-	// A port-443 rule also authorizes CONNECT for https origins.
 	return EgressDecision{Allowed: false, Reason: "origin not authorized"}
 }
 

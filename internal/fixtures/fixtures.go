@@ -38,6 +38,9 @@ type Server struct {
 	srv *httptest.Server
 	h   http.Handler
 
+	// captcha holds the stub verification backend's counters and nonces.
+	captcha *captchaState
+
 	mu     sync.RWMutex
 	denied string
 }
@@ -69,7 +72,7 @@ const (
 
 // New starts the fixture server. Caller must Close it.
 func New() *Server {
-	s := &Server{Hit: newHitLog(), Denied: newHitLog()}
+	s := &Server{Hit: newHitLog(), Denied: newHitLog(), captcha: newCaptchaState()}
 	s.h = s.buildHandler()
 	s.srv = httptest.NewServer(s.h)
 	s.URL = strings.TrimRight(s.srv.URL, "/")
@@ -79,7 +82,7 @@ func New() *Server {
 // NewTLS starts the https variant with httptest's self-signed certificate.
 // Caller must Close it.
 func NewTLS() *Server {
-	s := &Server{Hit: newHitLog(), Denied: newHitLog()}
+	s := &Server{Hit: newHitLog(), Denied: newHitLog(), captcha: newCaptchaState()}
 	s.h = s.buildHandler()
 	s.srv = httptest.NewTLSServer(s.h)
 	s.URL = strings.TrimRight(s.srv.URL, "/")
@@ -166,6 +169,10 @@ func (s *Server) buildHandler() http.Handler {
 	// /denied/ is the observation surface: when SetDeniedURL points here, any
 	// request that arrives proves a denied load actually escaped the daemon.
 	mux.HandleFunc("/denied/", s.handleDeniedProbe)
+
+	// Human-verification fixtures stay on loopback and never contact a real
+	// verification vendor.
+	s.captchaRoutes(mux)
 
 	return s.withHits(mux)
 }

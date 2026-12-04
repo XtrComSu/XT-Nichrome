@@ -104,6 +104,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sessions/{id}/tabs/{tab}/find", s.auth(s.handleFind))
 	s.mux.HandleFunc("POST /v1/sessions/{id}/tabs/{tab}/emulate", s.auth(s.handleEmulate))
 
+	// Human-verification solver. Detection, a live challenge snapshot for an
+	// agent loop, and a solve that returns a token the caller may inject.
+	s.mux.HandleFunc("GET /v1/sessions/{id}/tabs/{tab}/captcha", s.auth(s.handleCaptchaDetect))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/tabs/{tab}/captcha/hints", s.auth(s.handleCaptchaHints))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/tabs/{tab}/captcha/solve", s.auth(s.handleCaptchaSolve))
+
+	// Per-session egress selection: which exit this session uses, and a forced
+	// rotation that drains its tunnels so the change takes effect immediately.
+	s.mux.HandleFunc("GET /v1/sessions/{id}/egress", s.auth(s.handleGetEgress))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/egress/rotate", s.auth(s.handleRotateEgress))
+
 	s.mux.HandleFunc("GET /v1/companion", s.auth(s.handleGetCompanion))
 	s.mux.HandleFunc("POST /v1/companion", s.auth(s.handlePostCompanion))
 	s.mux.HandleFunc("POST /v1/companion/selection", s.auth(s.handleCompanionSelection))
@@ -662,6 +673,79 @@ func (s *Server) handleEmulate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	out, apiErr := s.cfg.Manager.Emulate(ctx, r.PathValue("id"), r.PathValue("tab"), req)
+	if apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCaptchaDetect(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	out, apiErr := s.cfg.Manager.CaptchaDetect(ctx, r.PathValue("id"), r.PathValue("tab"))
+	if apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCaptchaHints(w http.ResponseWriter, r *http.Request) {
+	var req types.CaptchaHintsRequest
+	if apiErr := decodeJSON(r, &req, s.cfg.MaxBodyBytes, true); apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	out, apiErr := s.cfg.Manager.CaptchaHints(ctx, r.PathValue("id"), r.PathValue("tab"), req)
+	if apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCaptchaSolve(w http.ResponseWriter, r *http.Request) {
+	var req types.CaptchaSolveRequest
+	if apiErr := decodeJSON(r, &req, s.cfg.MaxBodyBytes, true); apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	// A solve is bounded by its own timeout plus slack for the CDP round trips;
+	// the manager owns the authoritative deadline so a client cannot request an
+	// unbounded hold on the tab.
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	out, apiErr := s.cfg.Manager.CaptchaSolve(ctx, r.PathValue("id"), r.PathValue("tab"), req)
+	if apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetEgress(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("key")
+	out, apiErr := s.cfg.Manager.EgressState(r.PathValue("id"), key)
+	if apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleRotateEgress(w http.ResponseWriter, r *http.Request) {
+	var req types.RotateRequest
+	if apiErr := decodeJSON(r, &req, s.cfg.MaxBodyBytes, true); apiErr != nil {
+		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	_ = ctx
+	out, apiErr := s.cfg.Manager.RotateEgress(r.PathValue("id"), req.Key, req.NoDrain)
 	if apiErr != nil {
 		writeError(w, apiErr.WithRequestID(requestIDOf(r.Context())))
 		return

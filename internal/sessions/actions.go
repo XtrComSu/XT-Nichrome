@@ -48,8 +48,32 @@ func (m *Manager) Act(ctx context.Context, sessionID, tabID string, req types.Ac
 		dstObjectID string
 	)
 
+	// A CSS selector takes the same path as a ref once resolved to a backend node,
+	// so everything downstream (actionability checks, click geometry, verification)
+	// is shared rather than duplicated. It is the escape hatch for pages that serve
+	// no accessibility tree.
+	if req.Selector != "" && req.Ref != "" {
+		return nil, &types.APIError{
+			Code:    types.CodeInvalidRequest,
+			Message: "supply either ref or selector, not both",
+			Detail:  map[string]any{"ref": req.Ref, "selector": req.Selector},
+		}
+	}
+	if req.Selector != "" {
+		backendID, selErr := t.page.ResolveSelector(actx, req.Selector)
+		if selErr != nil {
+			return nil, selErr
+		}
+		ref = &snapshots.Ref{BackendID: backendID, Selector: req.Selector}
+		objectID, apiErr = t.page.ResolveBackendNode(actx, backendID)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		defer t.page.ReleaseObject(context.Background(), objectID)
+	}
+
 	// Scroll and Press allow omitting Ref to operate at the viewport/document level.
-	if req.Ref != "" {
+	if req.Ref != "" && req.Selector == "" {
 		ref, apiErr = snapshots.Resolve(t.snapshots, tabID, t.page, req.SnapshotID, req.Ref, req.Generation)
 		if apiErr != nil {
 			return nil, apiErr
@@ -276,13 +300,16 @@ func validateAction(req types.ActionRequest) *types.APIError {
 		}
 	}
 
-	needsRef := req.Kind != types.ActionScroll && req.Kind != types.ActionPress
-	if needsRef || req.Ref != "" {
+	// A selector addresses the element directly, so it needs neither a snapshot nor
+	// a ref: the whole point is to work on a page that serves no accessibility tree
+	// and therefore cannot produce refs at all.
+	needsTarget := req.Kind != types.ActionScroll && req.Kind != types.ActionPress
+	if req.Selector == "" && (needsTarget || req.Ref != "") {
 		if req.SnapshotID == "" {
 			return &types.APIError{Code: types.CodeInvalidRequest, Message: "snapshotId is required", Detail: map[string]any{"field": "snapshotId"}}
 		}
 		if req.Ref == "" {
-			return &types.APIError{Code: types.CodeInvalidRequest, Message: "ref is required", Detail: map[string]any{"field": "ref"}}
+			return &types.APIError{Code: types.CodeInvalidRequest, Message: "ref is required unless a selector is supplied", Detail: map[string]any{"field": "ref"}}
 		}
 	}
 
@@ -688,6 +715,15 @@ func (m *Manager) Evaluate(ctx context.Context, sessionID, tabID string, req typ
 
 	res, apiErr := t.page.EvaluateUser(ectx, req.Expression, objectID)
 	if apiErr != nil {
+		// A timeout alone is ambiguous: the expression may have been expensive, or
+		// the page may have stopped servicing its own event loop. Probe with a tiny
+		// expression to tell them apart, because only the first is worth retrying.
+		if apiErr.Code == types.CodeTimeout || apiErr.Code == types.CodeInternal {
+			if probeErr := t.page.Probe(context.Background(), 2*time.Second); probeErr != nil &&
+				probeErr.Code == types.CodeBrowserHung {
+				return nil, probeErr
+			}
+		}
 		return nil, apiErr
 	}
 	s.touch(m.cfg.Now())

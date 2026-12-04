@@ -102,6 +102,18 @@ func (p *Page) Call(ctx context.Context, method string, params any, out any) err
 	return p.proc.conn.Call(ctx, p.session, method, params, out)
 }
 
+// CallJSON performs one CDP command and returns its raw result payload.
+//
+// Some DOM methods return shapes that differ between Chrome versions, so they are
+// decoded by hand at the call site instead of into a fixed struct.
+func (p *Page) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := p.Call(ctx, method, params, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 func (p *Page) markDead() {
 	p.mu.Lock()
 	if p.dead {
@@ -498,6 +510,33 @@ func (p *Page) Evaluate(ctx context.Context, expr string, out any) *types.APIErr
 	return nil
 }
 
+// Probe checks whether the page still services commands.
+//
+// It is deliberately tiny: an expression that touches no DOM and allocates
+// nothing, run with a short deadline. A page spinning in its own event loop
+// cannot answer it, and that distinction matters — a slow operation may succeed
+// on retry, whereas a hung renderer never will, so the caller must be told which
+// one it is instead of receiving an indistinguishable timeout.
+func (p *Page) Probe(ctx context.Context, timeout time.Duration) *types.APIError {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var raw json.RawMessage
+	if apiErr := p.Evaluate(pctx, "1", &raw); apiErr != nil {
+		if pctx.Err() != nil || apiErr.Code == types.CodeTimeout {
+			return &types.APIError{
+				Code:    types.CodeBrowserHung,
+				Message: "the page stopped responding and is likely stuck in a site-side loop",
+				Detail:  map[string]any{"probeTimeoutMs": timeout.Milliseconds()},
+			}
+		}
+		return apiErr
+	}
+	return nil
+}
+
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return s[:i]
@@ -558,6 +597,87 @@ type AXValue struct {
 type AXProperty struct {
 	Name  string  `json:"name"`
 	Value AXValue `json:"value"`
+}
+
+// ResolveSelector resolves a CSS selector to a backend node id.
+//
+// This exists because the accessibility tree is not a reliable targeting
+// surface: a site can serve an empty AX tree (Roblox does exactly that on its
+// signup page, returning a single root node), which makes every @eN reference
+// unusable while the DOM is perfectly ordinary. A selector path keeps those
+// pages drivable.
+//
+// The selector is matched strictly: no text heuristics, no fuzzy fallback. If it
+// matches nothing the caller gets a clear not-found error rather than a guess at
+// what was meant.
+func (p *Page) ResolveSelector(ctx context.Context, selector string) (int, *types.APIError) {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return 0, &types.APIError{
+			Code:    types.CodeInvalidRequest,
+			Message: "selector is required",
+			Detail:  map[string]any{"field": "selector"},
+		}
+	}
+	doc, err := p.CallJSON(ctx, "DOM.getDocument", map[string]any{"depth": 0})
+	if err != nil {
+		return 0, browserError(err)
+	}
+	var docRes struct {
+		Root struct {
+			NodeID int `json:"nodeId"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(doc, &docRes); err != nil {
+		return 0, &types.APIError{Code: types.CodeInternal, Message: "could not decode document root"}
+	}
+	raw, err := p.CallJSON(ctx, "DOM.querySelector", map[string]any{
+		"nodeId":   docRes.Root.NodeID,
+		"selector": selector,
+	})
+	if err != nil {
+		// A malformed selector is the caller's mistake and is worth distinguishing
+		// from "matched nothing", because the remedies differ.
+		var pe *cdp.ProtocolError
+		if errors.As(err, &pe) && strings.Contains(strings.ToLower(pe.Message), "selector") {
+			return 0, &types.APIError{
+				Code:    types.CodeInvalidRequest,
+				Message: "invalid CSS selector: " + pe.Message,
+				Detail:  map[string]any{"selector": selector},
+			}
+		}
+		return 0, browserError(err)
+	}
+	var q struct {
+		NodeID int `json:"nodeId"`
+	}
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return 0, &types.APIError{Code: types.CodeInternal, Message: "could not decode selector match"}
+	}
+	if q.NodeID == 0 {
+		return 0, &types.APIError{
+			Code:    types.CodeNotFound,
+			Message: "no element matches that selector",
+			Detail:  map[string]any{"selector": selector},
+		}
+	}
+	var desc []byte
+	desc, err = p.CallJSON(ctx, "DOM.describeNode", map[string]any{"nodeId": q.NodeID, "depth": 0})
+	if err != nil {
+		return 0, browserError(err)
+	}
+	var d struct {
+		Node struct {
+			BackendNodeID int `json:"backendNodeId"`
+		} `json:"node"`
+	}
+	if err := json.Unmarshal(desc, &d); err != nil {
+		return 0, &types.APIError{Code: types.CodeInternal, Message: "could not decode node description"}
+	}
+	if d.Node.BackendNodeID == 0 {
+		return 0, &types.APIError{Code: types.CodeInternal, Message: "the matched element has no backend node id"}
+	}
+	return d.Node.BackendNodeID, nil
 }
 
 // AccessibilityTree returns the full AX tree for the page.

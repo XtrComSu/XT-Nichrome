@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,32 +78,8 @@ func testManager(t *testing.T, allowedOrigins []string) (*sessions.Manager, func
 
 func resolveBrowserForTest(t *testing.T) string {
 	t.Helper()
-	if v := os.Getenv("XT_NICHROME_BROWSER"); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		base := filepath.Join(home, ".cache", "ms-playwright")
-		if entries, err := os.ReadDir(base); err == nil {
-			best, bestRev := "", -1
-			for _, e := range entries {
-				name := e.Name()
-				if !strings.HasPrefix(name, "chromium-") || strings.Contains(name, "headless") {
-					continue
-				}
-				rev, err := strconv.Atoi(strings.TrimPrefix(name, "chromium-"))
-				if err != nil {
-					continue
-				}
-				cand := filepath.Join(base, name, "chrome-linux", "chrome")
-				if st, err := os.Stat(cand); err == nil && !st.IsDir() && rev > bestRev {
-					best, bestRev = cand, rev
-				}
-			}
-			if best != "" {
-				return best
-			}
-		}
+	if p := browser.FindChromium(); p != "" {
+		return p
 	}
 	return "/bin/true"
 }

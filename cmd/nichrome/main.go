@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"github.com/xtrcom/xt-nichrome/internal/api"
 	"github.com/xtrcom/xt-nichrome/internal/browser"
 	"github.com/xtrcom/xt-nichrome/internal/egress"
+	"github.com/xtrcom/xt-nichrome/internal/egressctl"
 	"github.com/xtrcom/xt-nichrome/internal/mcpserver"
 	"github.com/xtrcom/xt-nichrome/internal/policy"
 	"github.com/xtrcom/xt-nichrome/internal/sessions"
@@ -58,6 +58,20 @@ type options struct {
 	printToken   bool
 	fontsDir     string
 	mcpHTTP      bool
+
+	// Upstream proxy pool and exit rotation.
+	upstreams      string
+	upstreamFile   string
+	rotation       string
+	stickyTTL      time.Duration
+	rotateCooldown time.Duration
+	staleAfter     int
+
+	// Human-verification solver sidecars.
+	captchaVision  string
+	captchaAudio   string
+	captchaDebug   string
+	captchaTimeout time.Duration
 }
 
 func run() error {
@@ -80,6 +94,17 @@ func run() error {
 	flag.BoolVar(&opt.printToken, "print-token", false, "print the bearer token to stdout and exit")
 	flag.StringVar(&opt.fontsDir, "fonts-dir", defaultFontsDir(), "directory holding the Windows-shaped font pack")
 	flag.BoolVar(&opt.mcpHTTP, "mcp-http", false, "mount the Streamable HTTP MCP server at /mcp")
+
+	flag.StringVar(&opt.upstreams, "upstreams", "", "comma-separated upstream proxies for the egress chain: http://user:pass@host:port, socks5h://host:port, direct")
+	flag.StringVar(&opt.upstreamFile, "upstream-file", "", "file holding one upstream proxy spec per line (# comments allowed); merged with -upstreams")
+	flag.StringVar(&opt.rotation, "rotation", "sticky", "exit rotation policy: sticky | round-robin | random | least-fails")
+	flag.DurationVar(&opt.stickyTTL, "sticky-ttl", 10*time.Minute, "how long a sticky key keeps its exit before it may be reassigned")
+	flag.DurationVar(&opt.rotateCooldown, "upstream-cooldown", 60*time.Second, "how long a failing upstream stays benched")
+	flag.IntVar(&opt.staleAfter, "upstream-stale-after", 3, "consecutive failures before an upstream is benched (0 = never)")
+	flag.StringVar(&opt.captchaVision, "captcha-vision-url", "", "local vision sidecar URL for image challenges (empty disables image solving)")
+	flag.StringVar(&opt.captchaAudio, "captcha-audio-url", "", "local audio sidecar URL for audio challenges (empty disables audio solving)")
+	flag.StringVar(&opt.captchaDebug, "captcha-debug-dir", "", "directory for captured challenge frames when a caller asks to keep them")
+	flag.DurationVar(&opt.captchaTimeout, "captcha-timeout", 90*time.Second, "default deadline for one human-verification solve")
 	flag.Parse()
 
 	logger := newLogger(opt.logLevel)
@@ -175,6 +200,41 @@ func run() error {
 	logger.Info("egress policy active",
 		"proxy", proxy.Addr(), "origins", len(pol.Rules()), "allowPrivate", opt.allowPrivate)
 
+	// Upstream chain. The daemon-wide proxy above stays as the fallback egress
+	// (and as the listener used when no per-session controller is configured);
+	// the controller adds a per-session proxy so each session can pin its own
+	// exit IP and be rotated without disturbing the others.
+	// The controller is built unconditionally: even with no upstream pool it gives
+	// each session its own policy proxy, which is what makes per-session exit
+	// selection and rotation well-defined from the first session. A pool only
+	// changes where the bytes leave from, not whether sessions are isolated.
+	var egressCtl *egressctl.Controller
+	{
+		specs := collectUpstreamSpecs(opt.upstreams, opt.upstreamFile)
+		egressCtl, err = egressctl.New(egressctl.Config{
+			Policy:      pol,
+			Specs:       specs,
+			Rotation:    egress.RotationPolicy{Mode: egress.RotationMode(opt.rotation), StickyTTL: opt.stickyTTL, StaleAfter: opt.staleAfter, Cooldown: opt.rotateCooldown},
+			DialTimeout: 15 * time.Second,
+			Log: func(e egress.Event) {
+				if e.Allowed && e.Kind != "denied" {
+					logger.Debug("egress", "kind", e.Kind, "host", e.Host, "port", e.Port, "upstream", e.Upstream, "ms", e.DurationMS)
+					return
+				}
+				logger.Info("egress denied", "kind", e.Kind, "host", e.Host, "port", e.Port, "upstream", e.Upstream, "reason", e.Reason)
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("upstream pool: %w", err)
+		}
+		defer egressCtl.Close()
+		if len(specs) > 0 {
+			logger.Info("upstream pool active", "pool", egressCtl.Rotator().Len(), "rotation", opt.rotation)
+		} else {
+			logger.Info("per-session egress active", "pool", 1, "rotation", opt.rotation)
+		}
+	}
+
 	tempRoot := filepath.Join(stateDir, "tmp")
 	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
 		return err
@@ -189,14 +249,19 @@ func run() error {
 			IdleTimeout:           opt.idle,
 			OperationTimeout:      45 * time.Second,
 		},
-		BrowserPath:  opt.browser,
-		Headless:     opt.headless,
-		ProfileRoot:  filepath.Join(stateDir, "profiles"),
-		FontConfPath: fontConf,
-		Persona:      persona,
-		ProxyURL:     proxyURL,
-		Policy:       pol,
-		TempRoot:     tempRoot,
+		BrowserPath:      opt.browser,
+		Headless:         opt.headless,
+		ProfileRoot:      filepath.Join(stateDir, "profiles"),
+		FontConfPath:     fontConf,
+		Persona:          persona,
+		ProxyURL:         proxyURL,
+		Policy:           pol,
+		TempRoot:         tempRoot,
+		Egress:           egressController(egressCtl),
+		CaptchaVisionURL: opt.captchaVision,
+		CaptchaAudioURL:  opt.captchaAudio,
+		CaptchaDebugDir:  opt.captchaDebug,
+		CaptchaTimeout:   opt.captchaTimeout,
 	})
 	if err != nil {
 		return err
@@ -417,46 +482,52 @@ func defaultFontsDir() string {
 	return filepath.Join(home, ".local", "share", "xt-nichrome", "fonts", "w11")
 }
 
-// defaultBrowserPath finds the newest pinned Playwright Chromium, then falls back
-// to a system chrome. It never returns a headless_shell, which has a reduced
-// fingerprint surface.
+// defaultBrowserPath finds a real Chromium binary (Playwright or system),
+// never returning Vivaldi or headless_shell.
 func defaultBrowserPath() string {
-	home, err := os.UserHomeDir()
-	if err == nil {
-		base := filepath.Join(home, ".cache", "ms-playwright")
-		if entries, err := os.ReadDir(base); err == nil {
-			best := ""
-			bestRev := -1
-			for _, e := range entries {
-				name := e.Name()
-				if !strings.HasPrefix(name, "chromium-") {
-					continue
-				}
-				rev, err := strconv.Atoi(strings.TrimPrefix(name, "chromium-"))
-				if err != nil {
-					continue
-				}
-				cand := filepath.Join(base, name, "chrome-linux", "chrome")
-				if _, err := os.Stat(cand); err != nil {
-					continue
-				}
-				if rev > bestRev {
-					best, bestRev = cand, rev
-				}
-			}
-			if best != "" {
-				return best
-			}
+	return browser.FindChromium()
+}
+
+// collectUpstreamSpecs merges the -upstreams flag with a spec file.
+//
+// The file form exists because a real pool is dozens of credentialed lines, and
+// a credential on a command line is visible to every process on the host via
+// /proc. Blank lines and lines starting with # are ignored so the file can be
+// commented.
+func collectUpstreamSpecs(flagValue, path string) []string {
+	var specs []string
+	for _, part := range strings.Split(flagValue, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			specs = append(specs, p)
 		}
 	}
-	for _, cand := range []string{
-		"/usr/bin/google-chrome-stable", "/usr/bin/google-chrome",
-		"/usr/bin/chromium", "/usr/bin/chromium-browser",
-		"/snap/bin/chromium",
-	} {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			return cand
-		}
+	if path == "" {
+		return specs
 	}
-	return ""
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return specs
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		specs = append(specs, line)
+	}
+	return specs
+}
+
+// egressController returns a non-nil sessions.EgressController or a nil
+// interface.
+//
+// This indirection is not cosmetic: assigning a nil *egressctl.Controller to the
+// interface field would produce a NON-nil interface holding a nil pointer, and
+// every session would then call methods on it. Returning the interface directly
+// keeps "no pool configured" a true nil.
+func egressController(c *egressctl.Controller) sessions.EgressController {
+	if c == nil {
+		return nil
+	}
+	return c
 }

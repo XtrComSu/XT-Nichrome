@@ -5,9 +5,11 @@
 /nichrome-mcp
 /nichrome-cursor
 /nichrome-cursor-wayland
+/nichrome-screen
 /fixture-server
 /detect-server
 /dist/
+/tests/marimo_test.go
 
 # Local state, profiles, handoff notes and downloaded font sources
 /.state/

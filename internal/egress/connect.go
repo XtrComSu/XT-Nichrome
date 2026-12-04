@@ -95,6 +95,21 @@ func (p *Proxy) checkTarget(host string, port int) (policy.EgressDecision, []net
 	if d := p.pol.CheckEgress(host, port); !d.Allowed {
 		return d, nil, nil
 	}
+	return p.checkResolved(host)
+}
+
+// checkTargetScheme is checkTarget for a caller that knows the real application
+// scheme. A forwarded plain request carries its scheme in the request line, and
+// inferring it from the port would misjudge every non-default port.
+func (p *Proxy) checkTargetScheme(host string, port int, scheme string) (policy.EgressDecision, []net.IP, error) {
+	if d := p.pol.CheckEgressScheme(host, port, scheme); !d.Allowed {
+		return d, nil, nil
+	}
+	return p.checkResolved(host)
+}
+
+// checkResolved runs the address-range half of admission.
+func (p *Proxy) checkResolved(host string) (policy.EgressDecision, []net.IP, error) {
 	ips, err := p.lookupIPs(host)
 	if err != nil {
 		return policy.EgressDecision{}, nil, err
@@ -185,7 +200,7 @@ func (p *Proxy) writeStatus(w http.ResponseWriter, status int, body string) {
 }
 
 // handleConnect serves CONNECT (HTTPS and other tunnels).
-func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, start time.Time) {
+func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, start time.Time, reqKey string) {
 	ev := Event{Time: start, Kind: "connect", Scheme: "connect"}
 
 	host, port, err := splitAuthority(r.Host, 0, true)
@@ -212,8 +227,15 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, start time
 		p.fail(w, ev, http.StatusInternalServerError, "hijack unsupported")
 		return
 	}
-	upstream, _, err := p.dialChecked(port, ips)
+	ctx, cancel := p.ctxForDial()
+	upstream, _, upstreamLabel, err := p.dialTarget(ctx, port, ips, p.rotationKey(reqKey, host))
+	cancel()
+	ev.Upstream = upstreamLabel
 	if err != nil {
+		if errors.Is(err, errNoHealthyUpstream) {
+			p.deny(w, ev, http.StatusForbidden, "no healthy upstream exit")
+			return
+		}
 		p.fail(w, ev, http.StatusBadGateway, "dial failed")
 		return
 	}

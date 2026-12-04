@@ -31,7 +31,7 @@ the JSON and open the image path with its local image viewer. Alt does not
 start a new agent turn by itself; a running agent must poll `-latest` to see
 new captures, or the user can send a message after pressing Alt.
 
-XT-Nichrome ships a first-class MCP server (`internal/mcpserver`) built on the official Go SDK (`github.com/modelcontextprotocol/go-sdk v1.8.0`) exposing **37 typed tools**, **4 live JSON resources**, and **3 guided prompts** across session management, tab lifecycle, Playwright/Camofox+ humanized interactions, locator search (`browser_find`), viewport/media emulation (`browser_emulate`), JavaScript evaluation, PDF rendering, Web Storage (`localStorage`/`sessionStorage`), file uploads, dialog handling, structured extraction, console/network telemetry, cookie state, and the **Ni-Cursor 2nd Companion Cursor** (native Wayland/Hyprland `wlr-layer-shell` overlay + in-browser Shadow DOM overlay + real-time highlight/selection responder).
+XT-Nichrome ships a first-class MCP server (`internal/mcpserver`) built on the official Go SDK (`github.com/modelcontextprotocol/go-sdk v1.8.0`) exposing **45 typed tools**, **4 live JSON resources**, and **3 guided prompts** across session management, tab lifecycle, Playwright/Camofox+ humanized interactions, locator search (`browser_find`, `browser_click_text`), URL/tab polling (`browser_tab_info`, `browser_wait_for_url`), viewport/media emulation (`browser_emulate`), JavaScript evaluation, PDF rendering, Web Storage (`localStorage`/`sessionStorage`), file uploads, dialog handling, structured extraction, console/network telemetry, cookie state, CAPTCHA detection/solving, egress rotation, and the **Ni-Cursor 2nd Companion Cursor** (native Wayland/Hyprland `wlr-layer-shell` overlay + in-browser Shadow DOM overlay + real-time highlight/selection responder).
 
 ## 1. Transports
 
@@ -65,7 +65,7 @@ Mounts `/mcp` on the `nichrome` HTTP daemon behind the same constant-time `Autho
 ./bin/nichrome -listen 127.0.0.1:7788 -allow https://example.com -mcp-http
 ```
 
-## 2. Complete 37-Tool Inventory
+## 2. Complete 45-Tool Inventory
 
 ### Session & Tab Lifecycle (6 Tools)
 | Tool | Arguments | Description |
@@ -87,6 +87,8 @@ Mounts `/mcp` on the `nichrome` HTTP daemon behind the same constant-time `Autho
 | `browser_wait_for` | `text?`, `textGone?`, `timeMs?`, `timeoutMs?`, `sessionId?`, `tabId?` | Waits for visible text to appear, `textGone` to disappear, or a fixed `timeMs` pause. |
 | `browser_snapshot` | `maxChars?`, `maxRefs?`, `includeValues?`, `scope?`, `sessionId?`, `tabId?` | Captures a compact accessibility tree with `@eN` handles and remembers `snapshotId`. |
 | `browser_find` | `query?`, `role?`, `actionableOnly?`, `limit?`, `sessionId?`, `tabId?` | Searches the accessibility snapshot for `@eN` elements by substring and/or role, auto-snapshotting if needed. |
+| `browser_tab_info` | `sessionId?`, `tabId?` | Returns the active tab's `url`, `title`, `generation`, and `snapshotId` without capturing a full snapshot. |
+| `browser_wait_for_url` | `contains?`, `notContains?`, `timeoutMs?`, `sessionId?`, `tabId?` | Polls the active tab until its URL matches `contains` / `notContains` (default 10s, max 60s). |
 
 ### Humanized Interactions (10 Tools — Playwright + Camofox+)
 | Tool | Arguments | Description |
@@ -101,6 +103,7 @@ Mounts `/mcp` on the `nichrome` HTTP daemon behind the same constant-time `Autho
 | `browser_uncheck` | `ref`, `snapshotId?`, `timeoutMs?` | Idempotently unchecks a checkbox or switch (`@eN`). |
 | `browser_drag` | `ref`, `targetRef`, `snapshotId?`, `timeoutMs?` | Humanized drag-and-drop from `@eN` (`ref`) onto `@eM` (`targetRef`) along a minimum-jerk curve with `buttons: 1` held. |
 | `browser_upload_file` | `ref`, `files`, `snapshotId?`, `timeoutMs?` | Glides to an `<input type="file">` (`@eN`) and attaches local file paths via CDP `DOM.setFileInputFiles`. |
+| `browser_click_text` | `query`, `role?`, `button?`, `timeoutMs?`, `sessionId?`, `tabId?` | Finds an actionable `@eN` element by visible text and optional role, then clicks it in one round-trip. |
 
 ### Evaluation, Emulation, Storage, PDF, Extraction, Cookies & Telemetry (11 Tools)
 | Tool | Arguments | Description |
@@ -116,6 +119,15 @@ Mounts `/mcp` on the `nichrome` HTTP daemon behind the same constant-time `Autho
 | `browser_screenshot` | `sessionId?`, `tabId?` | Returns a viewport PNG as an `mcp.ImageContent` (`image/png`) block. |
 | `browser_persona` | `sessionId?`, `tabId?` | Verifies the live tab's stealth identity and reports `consistent` + any mismatches. |
 | `browser_ready` | *(none)* | Reports daemon readiness, capacity, and egress policy denial counts. |
+
+### CAPTCHA & Egress Control (5 Tools)
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `browser_captcha_detect` | `sessionId?`, `tabId?` | Cheaply detects reCAPTCHA v2/v3, hCaptcha, Turnstile, or Arkose widgets and returns sitekey/action/iframe. |
+| `browser_captcha_hints` | `screenshot?`, `family?`, `sessionId?`, `tabId?` | Returns live challenge state (stage, question, cell rects, optional base64 PNG) for vision-capable agents. |
+| `browser_captcha_solve` | `family?`, `anchorX/Y/W/H?`, `timeoutMs?`, `humanize?`, `retry?`, `proxyUnblock?`, `inject?`, `dragX/Y?` | Runs the challenge solver pipeline and returns a verification token (optionally injecting it). |
+| `browser_egress_state` | `key?`, `sessionId?` | Reports the session's active upstream exit, pool counters, and rotation policy (read-only). |
+| `browser_egress_rotate` | `key?`, `noDrain?`, `sessionId?` | Rotates the session's sticky upstream exit and drains existing tunnels by default. |
 
 ### Companion 2nd Cursor ("Ni-Cursor" — Wayland/Hyprland + In-Browser) (3 Tools)
 | Tool | Arguments | Description |

@@ -219,6 +219,11 @@ func (c *Conn) readLoop(f *os.File) {
 	}
 }
 
+// writeTimeout bounds a single CDP command write. It is generous enough that a
+// busy but healthy browser never trips it, and short enough that a wedged one is
+// reported instead of hanging the caller forever.
+const writeTimeout = 20 * time.Second
+
 // Call performs one CDP command. out may be nil; otherwise it is decoded from
 // the result payload.
 func (c *Conn) Call(ctx context.Context, sessionID, method string, params any, out any) error {
@@ -248,8 +253,15 @@ func (c *Conn) Call(ctx context.Context, sessionID, method string, params any, o
 	c.mu.Unlock()
 
 	c.writeMu.Lock()
+	// A page stuck in a synchronous loop stops reading its end of the CDP pipe,
+	// so the kernel buffer fills and this write would block indefinitely while
+	// holding writeMu — which would deadlock every later command, including the
+	// ones needed to diagnose or recover. Bound the write: a command that cannot
+	// be delivered in writeTimeout is a dead browser, not a slow one.
+	_ = c.w.SetWriteDeadline(time.Now().Add(writeTimeout))
 	bytes = append(bytes, 0)
 	_, werr := c.w.Write(bytes)
+	_ = c.w.SetWriteDeadline(time.Time{})
 	c.writeMu.Unlock()
 	if werr != nil {
 		c.mu.Lock()

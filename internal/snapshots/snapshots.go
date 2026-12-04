@@ -48,6 +48,11 @@ type Ref struct {
 	Signature  string `json:"signature"`
 	Generation int64  `json:"generation"`
 	SnapshotID string `json:"snapshotId"`
+	// Selector records that this ref came from a CSS selector rather than a
+	// snapshot. Such a ref carries no role/tag metadata, so callers must skip the
+	// actionability pre-check that depends on it — the element was addressed
+	// explicitly, and its own state is verified after the action instead.
+	Selector string `json:"selector,omitempty"`
 	// Tag/Type support action compatibility checks.
 	Tag        string   `json:"tag"`
 	InputType  string   `json:"inputType,omitempty"`

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" role="img" aria-labelledby="title desc">
+  <title id="title">XT-Nichrome v1.25 Package Test Latency</title>
+  <desc id="desc">Measured unit test execution time in milliseconds across core v1.25 packages.</desc>
+  <path d="M17 1h838l24 24v348l-16 16H1V17z" fill="#0A0A0A" stroke="#454545"/>
+  <path d="M17 1h120v3H15z" fill="#FF2E2E"/>
+  <g font-family="monospace">
+    <text x="32" y="38" fill="#FF5656" font-size="16" font-weight="bold">Ni / 28</text>
+    <text x="127" y="38" fill="#E8E6E3" font-size="18" font-weight="bold">v1.25 Core Package Test Timing</text>
+    <text x="32" y="66" fill="#A1A1AA" font-size="13">Measured with go test ./cmd/... ./internal/... -count=1 (ms)</text>
+    <path d="M260.0 90V336" fill="none" stroke="#353535"/>
+    <text x="260.0" y="358" text-anchor="middle" fill="#A1A1AA" font-size="13">0</text>
+    <path d="M440.0 90V336" fill="none" stroke="#353535"/>
+    <text x="440.0" y="358" text-anchor="middle" fill="#A1A1AA" font-size="13">50</text>
+    <path d="M620.0 90V336" fill="none" stroke="#353535"/>
+    <text x="620.0" y="358" text-anchor="middle" fill="#A1A1AA" font-size="13">100</text>
+    <path d="M800.0 90V336" fill="none" stroke="#353535"/>
+    <text x="800.0" y="358" text-anchor="middle" fill="#A1A1AA" font-size="13">150 ms</text>
+    <text x="32" y="119" fill="#E8E6E3" font-size="14">internal/types</text>
+    <path d="M260 104h8.0l6 6v14h-14.0z" fill="#A1A1AA"/>
+    <text x="282.0" y="119" fill="#E8E6E3" font-size="14" font-weight="bold">2 ms</text>
+    <text x="32" y="152" fill="#E8E6E3" font-size="14">internal/api</text>
+    <path d="M260 137h10.8l6 6v14h-16.8z" fill="#A1A1AA"/>
+    <text x="284.8" y="152" fill="#E8E6E3" font-size="14" font-weight="bold">3 ms</text>
+    <text x="32" y="185" fill="#E8E6E3" font-size="14">internal/browser</text>
+    <path d="M260 170h28.8l6 6v14h-34.8z" fill="#E8E6E3"/>
+    <text x="302.8" y="185" fill="#E8E6E3" font-size="14" font-weight="bold">8 ms</text>
+    <text x="32" y="218" fill="#E8E6E3" font-size="14">internal/companion</text>
+    <path d="M260 203h50.4l6 6v14h-56.4z" fill="#E8E6E3"/>
+    <text x="324.4" y="218" fill="#E8E6E3" font-size="14" font-weight="bold">14 ms</text>
+    <text x="32" y="251" fill="#E8E6E3" font-size="14">cmd/nichrome-screen</text>
+    <path d="M260 236h100.8l6 6v14h-106.8z" fill="#E8E6E3"/>
+    <text x="374.8" y="251" fill="#E8E6E3" font-size="14" font-weight="bold">28 ms</text>
+    <text x="32" y="284" fill="#E8E6E3" font-size="14">internal/egressctl</text>
+    <path d="M260 269h248.4l6 6v14h-254.4z" fill="#FF5656"/>
+    <text x="522.4" y="284" fill="#E8E6E3" font-size="14" font-weight="bold">69 ms</text>
+    <text x="32" y="317" fill="#E8E6E3" font-size="14">internal/egress</text>
+    <path d="M260 302h468.0l6 6v14h-474.0z" fill="#FF4545"/>
+    <text x="742.0" y="317" fill="#E8E6E3" font-size="14" font-weight="bold">130 ms</text>
+  </g>
+</svg>

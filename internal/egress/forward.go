@@ -3,6 +3,7 @@ package egress
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -110,7 +111,7 @@ func hostHeader(host string, port int) string {
 // The origin request is written by hand over the dialed conn rather than through
 // http.Transport: the transport would re-resolve the name, which is exactly the
 // DNS-rebinding window this component exists to close.
-func (p *Proxy) handleForward(w http.ResponseWriter, r *http.Request, start time.Time) {
+func (p *Proxy) handleForward(w http.ResponseWriter, r *http.Request, start time.Time, reqKey string) {
 	ev := Event{Time: start, Kind: "http", Method: r.Method, Scheme: "http"}
 	if r.URL == nil || r.URL.Host == "" {
 		p.deny(w, ev, http.StatusBadRequest, "absolute-URI request without a host")
@@ -138,7 +139,9 @@ func (p *Proxy) handleForward(w http.ResponseWriter, r *http.Request, start time
 		ev.Scheme = "ws"
 	}
 
-	decision, ips, err := p.checkTarget(host, port)
+	// The request line carries the real scheme, so judge it explicitly instead of
+	// inferring https from port 443.
+	decision, ips, err := p.checkTargetScheme(host, port, r.URL.Scheme)
 	ev.IPs = ipStrings(ips)
 	if err != nil {
 		p.fail(w, ev, http.StatusBadGateway, "resolution failed for "+host)
@@ -149,8 +152,15 @@ func (p *Proxy) handleForward(w http.ResponseWriter, r *http.Request, start time
 		return
 	}
 
-	upstream, _, err := p.dialChecked(port, ips)
+	ctx, cancel := p.ctxForDial()
+	upstream, _, upstreamLabel, err := p.dialTarget(ctx, port, ips, p.rotationKey(reqKey, host))
+	cancel()
+	ev.Upstream = upstreamLabel
 	if err != nil {
+		if errors.Is(err, errNoHealthyUpstream) {
+			p.deny(w, ev, http.StatusForbidden, "no healthy upstream exit")
+			return
+		}
 		p.fail(w, ev, http.StatusBadGateway, "dial failed")
 		return
 	}

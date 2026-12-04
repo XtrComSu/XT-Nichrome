@@ -16,6 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xtrcom/xt-nichrome/internal/browser"
+	"github.com/xtrcom/xt-nichrome/internal/types"
 )
 
 func main() {
@@ -168,6 +171,43 @@ type cmdOpts struct {
 
 func dispatch(c *client, cmd string, args []string) error {
 	switch cmd {
+	case "version":
+		cf, err := newCmd(cmd, args, cmdOpts{})
+		if err != nil {
+			return err
+		}
+		if c.json || cf.json {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"version": types.Version})
+		}
+		fmt.Printf("xt-nichrome %s\n", types.Version)
+		return nil
+
+	case "doctor":
+		cf, err := newCmd(cmd, args, cmdOpts{})
+		if err != nil {
+			return err
+		}
+		info := browser.InspectChromium()
+		home, _ := os.UserHomeDir()
+		fontsDir := filepath.Join(home, ".local", "share", "xt-nichrome", "fonts", "w11")
+		_, fontErr := os.Stat(fontsDir)
+		report := map[string]any{
+			"version":       types.Version,
+			"chromiumPath":  info.Path,
+			"chromiumSrc":   info.Source,
+			"vivaldiBypass": info.Path != "" && !strings.Contains(strings.ToLower(info.Path), "vivaldi"),
+			"fontsReady":    fontErr == nil,
+			"fontsDir":      fontsDir,
+		}
+		if c.json || cf.json {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(report)
+		}
+		fmt.Printf("version:  %s\nchromium: %s (%s)\nfonts:    %v (%s)\n",
+			types.Version, info.Path, info.Source, fontErr == nil, fontsDir)
+		return nil
+
 	case "health", "ready", "sessions":
 		cf, err := newCmd(cmd, args, cmdOpts{})
 		if err != nil {

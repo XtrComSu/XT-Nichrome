@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/xtrcom/xt-nichrome/internal/browser"
+	"github.com/xtrcom/xt-nichrome/internal/captchactl"
 	"github.com/xtrcom/xt-nichrome/internal/companion"
 	"github.com/xtrcom/xt-nichrome/internal/policy"
 	"github.com/xtrcom/xt-nichrome/internal/profiles"
@@ -74,6 +75,21 @@ type Config struct {
 	Policy *policy.Policy
 	// TempRoot holds per-session scratch directories.
 	TempRoot string
+	// Egress optionally supplies a per-session egress proxy, so each session can
+	// leave through its own exit IP and be rotated independently. Nil keeps the
+	// daemon-wide ProxyURL for every session.
+	Egress EgressController
+	// CaptchaVisionURL and CaptchaAudioURL point at local sidecars that label
+	// challenge tiles and transcribe audio challenges. Empty disables that path,
+	// and a challenge that needs it then fails with UNSUPPORTED instead of being
+	// guessed at.
+	CaptchaVisionURL string
+	CaptchaAudioURL  string
+	// CaptchaDebugDir receives captured challenge frames when a caller asks to
+	// keep them.
+	CaptchaDebugDir string
+	// CaptchaTimeout bounds a solve when the request does not specify one.
+	CaptchaTimeout time.Duration
 	// Now is injectable for tests.
 	Now func() time.Time
 }
@@ -103,6 +119,10 @@ type Manager struct {
 	// proxy's denial counter would see zero while every navigation is refused,
 	// because the proxy is never involved.
 	deniedAdmissions atomic.Int64
+
+	// captchaSolver is built once on first use; it holds no page reference.
+	captchaOnce   sync.Once
+	captchaSolver *captchactl.Solver
 }
 
 // DeniedAdmissions reports how many navigations the origin allowlist refused.
@@ -120,6 +140,9 @@ type session struct {
 	proc      *browser.Process
 	contextID string
 	ownsProc  bool
+	// egress is this session's own policy proxy, when EgressController is
+	// configured. It is closed with the session.
+	egress *egressRecord
 
 	mu          sync.Mutex
 	tabs        map[string]*tab
@@ -267,9 +290,20 @@ func (m *Manager) Create(ctx context.Context, req types.CreateSessionRequest) (*
 	ok := false
 	defer func() {
 		if !ok {
+			closeSessionEgress(s.egress)
 			m.release(mode)
 		}
 	}()
+
+	// Bring up this session's own policy proxy before the browser context, so the
+	// context is born on the right exit rather than being repointed later (a
+	// repoint would let the first requests leak out on the default path).
+	egress, apiErr := m.openSessionEgress(id)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	s.egress = egress
+	proxyURL := m.proxyURLFor(s)
 
 	if mode == types.ModePersistent {
 		profileID := *req.ProfileID
@@ -281,7 +315,7 @@ func (m *Manager) Create(ctx context.Context, req types.CreateSessionRequest) (*
 			return nil, &types.APIError{Code: types.CodeInvalidRequest, Message: err.Error(), Detail: map[string]any{"field": "profileId"}}
 		}
 		s.profileID = profileID
-		proc, apiErr := m.launch(ctx, persona, dir)
+		proc, apiErr := m.launchWithProxy(ctx, persona, dir, proxyURL)
 		if apiErr != nil {
 			m.profiles.Release(profileID)
 			return nil, apiErr
@@ -294,7 +328,9 @@ func (m *Manager) Create(ctx context.Context, req types.CreateSessionRequest) (*
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		ctxID, apiErr := proc.NewContext(ctx)
+		// A session-scoped context carries its own proxy, which is what makes
+		// per-session exits real inside one shared Chromium process.
+		ctxID, apiErr := proc.NewContextWithProxy(ctx, proxyURL, egressBypassList)
 		if apiErr != nil {
 			return nil, apiErr
 		}
@@ -313,18 +349,31 @@ func (m *Manager) Create(ctx context.Context, req types.CreateSessionRequest) (*
 }
 
 func (m *Manager) launch(ctx context.Context, persona stealth.Persona, profileDir string) (*browser.Process, *types.APIError) {
+	return m.launchWithProxy(ctx, persona, profileDir, m.cfg.ProxyURL)
+}
+
+// launchWithProxy starts a dedicated browser whose only egress is proxyURL.
+//
+// proxyURL is explicit rather than read from the config because a persistent
+// session owns its own process: pointing that process at the session's proxy at
+// launch time is the only way to guarantee the very first request already leaves
+// through the intended exit.
+func (m *Manager) launchWithProxy(ctx context.Context, persona stealth.Persona, profileDir, proxyURL string) (*browser.Process, *types.APIError) {
 	temp := m.cfg.TempRoot
 	if temp == "" {
 		temp = os.TempDir()
 	}
 	_ = os.MkdirAll(temp, 0o700)
+	if proxyURL == "" {
+		proxyURL = m.cfg.ProxyURL
+	}
 	proc, err := browser.Launch(ctx, browser.Options{
 		ExecPath:     m.cfg.BrowserPath,
 		Headless:     m.cfg.Headless,
 		Persona:      persona,
 		ProfileDir:   profileDir,
 		FontConfPath: m.cfg.FontConfPath,
-		ProxyURL:     m.cfg.ProxyURL,
+		ProxyURL:     proxyURL,
 		TempRoot:     temp,
 	})
 	if err != nil {
@@ -334,6 +383,21 @@ func (m *Manager) launch(ctx context.Context, persona stealth.Persona, profileDi
 		return nil, &types.APIError{Code: types.CodeBrowserFailed, Message: err.Error()}
 	}
 	return proc, nil
+}
+
+// egressBypassList is the bypass list for a session-scoped browser context.
+//
+// <-loopback> cancels Chromium's implicit localhost exemption. Without it every
+// loopback request would skip the session's policy proxy and leave the egress
+// boundary unpoliced, which is exactly the traffic the fixture suite uses.
+const egressBypassList = "<-loopback>"
+
+// proxyURLFor returns the proxy a session's browser must use.
+func (m *Manager) proxyURLFor(s *session) string {
+	if s != nil && s.egress != nil && s.egress.proxyURL != "" {
+		return s.egress.proxyURL
+	}
+	return m.cfg.ProxyURL
 }
 
 func (m *Manager) sharedProcess(ctx context.Context) (*browser.Process, *types.APIError) {
@@ -397,6 +461,7 @@ func (m *Manager) dropSession(id, reason string) {
 	if s.mode == types.ModePersistent && s.profileID != "" {
 		m.profiles.Release(s.profileID)
 	}
+	closeSessionEgress(s.egress)
 	m.release(s.mode)
 }
 
@@ -544,6 +609,7 @@ func (m *Manager) Close(ctx context.Context, id string) *types.APIError {
 	if s.profileID != "" {
 		m.profiles.Release(s.profileID)
 	}
+	closeSessionEgress(s.egress)
 	s.mu.Lock()
 	s.state = types.StateClosed
 	s.mu.Unlock()

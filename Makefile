@@ -5,7 +5,7 @@
 # fake would only test the fake.
 
 GO        ?= go
-BROWSER   ?= $(shell ls -d $(HOME)/.cache/ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort -t- -k2 -n | tail -1)
+BROWSER   ?= $(shell ls -d $(HOME)/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -t- -k2 -n | tail -1)
 STATE     ?= $(HOME)/.local/share/xt-nichrome
 FONTS     ?= $(STATE)/fonts/w11
 LISTEN    ?= 127.0.0.1:7788

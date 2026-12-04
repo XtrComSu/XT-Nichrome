@@ -135,7 +135,8 @@ type ClickInput struct {
 	SessionID  string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
 	TabID      string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
 	SnapshotID string `json:"snapshotId,omitempty" jsonschema:"snapshot ID from browser_snapshot (defaults to the most recent snapshot on this tab)"`
-	Ref        string `json:"ref" jsonschema:"element reference from browser_snapshot, e.g. e1 or @e1"`
+	Ref        string `json:"ref,omitempty" jsonschema:"element reference from browser_snapshot, e.g. e1 or @e1 (use instead of selector)"`
+	Selector   string `json:"selector,omitempty" jsonschema:"CSS selector addressing the element directly, for pages that serve no accessibility tree (use instead of ref)"`
 	Generation int64  `json:"generation,omitempty" jsonschema:"optional expected document generation"`
 	Button     string `json:"button,omitempty" jsonschema:"mouse button: left (default), right, or middle"`
 	ClickCount int    `json:"clickCount,omitempty" jsonschema:"number of clicks: 1 (default), 2, or 3"`
@@ -147,7 +148,8 @@ type FillInput struct {
 	SessionID     string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
 	TabID         string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
 	SnapshotID    string `json:"snapshotId,omitempty" jsonschema:"snapshot ID from browser_snapshot (defaults to the most recent snapshot on this tab)"`
-	Ref           string `json:"ref" jsonschema:"textbox/input reference from browser_snapshot, e.g. e1 or @e1"`
+	Ref           string `json:"ref,omitempty" jsonschema:"textbox/input reference from browser_snapshot, e.g. e1 or @e1 (use instead of selector)"`
+	Selector      string `json:"selector,omitempty" jsonschema:"CSS selector addressing the input directly, for pages that serve no accessibility tree (use instead of ref)"`
 	Text          string `json:"text" jsonschema:"text to type into the referenced input element"`
 	Generation    int64  `json:"generation,omitempty" jsonschema:"optional expected document generation"`
 	ClearExisting *bool  `json:"clearExisting,omitempty" jsonschema:"clear existing field value before typing (default true)"`
@@ -264,6 +266,7 @@ func (s *Server) registerTools() {
 	}, s.handleReady)
 
 	s.registerExtendedTools()
+	s.registerAgentTools()
 	s.registerResourcesAndPrompts()
 }
 
@@ -435,15 +438,15 @@ func (s *Server) handleSnapshot(ctx context.Context, req *mcp.CallToolRequest, i
 }
 
 func (s *Server) handleClick(ctx context.Context, req *mcp.CallToolRequest, in ClickInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionClick,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
+		Selector:   strings.TrimSpace(in.Selector),
 		Generation: in.Generation,
 		Button:     in.Button,
 		ClickCount: in.ClickCount,
@@ -452,15 +455,15 @@ func (s *Server) handleClick(ctx context.Context, req *mcp.CallToolRequest, in C
 }
 
 func (s *Server) handleFill(ctx context.Context, req *mcp.CallToolRequest, in FillInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:          types.ActionFill,
 		SnapshotID:    snapID,
-		Ref:           strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:           normalizeRef(in.Ref),
+		Selector:      strings.TrimSpace(in.Selector),
 		Generation:    in.Generation,
 		Text:          in.Text,
 		ClearExisting: in.ClearExisting,

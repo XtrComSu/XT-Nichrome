@@ -42,6 +42,10 @@ const (
 	CodeCapacity             = "CAPACITY"
 	CodeBusyProfile          = "BUSY_PROFILE"
 	CodeTimeout              = "TIMEOUT"
+	// CodeBrowserHung reports a page that stopped servicing its own renderer,
+	// typically a site-side infinite loop. It is distinct from TIMEOUT because the
+	// remedy differs: a timeout may succeed on retry, a hung renderer will not.
+	CodeBrowserHung          = "BROWSER_HUNG"
 	CodeActionOutcomeUnknown = "ACTION_OUTCOME_UNKNOWN"
 	CodeBrowserFailed        = "BROWSER_FAILED"
 	CodeUnsupported          = "UNSUPPORTED"
@@ -516,6 +520,15 @@ type ActionRequest struct {
 	// Ref is the opaque reference from the snapshot (e.g. "e12"). Optional for
 	// viewport-level scroll or global key press.
 	Ref string `json:"ref,omitempty"`
+	// Selector targets an element by CSS selector instead of a snapshot ref.
+	//
+	// This exists because a page can withhold its accessibility tree while
+	// serving perfectly ordinary DOM (Roblox's signup page returns a single root
+	// AX node), which makes every @eN ref unusable. Exactly one of Ref or Selector
+	// must be supplied for actions that need an element.
+	Selector string `json:"selector,omitempty"`
+	// TargetSelector is the CSS-selector form of TargetRef, for drag actions.
+	TargetSelector string `json:"targetSelector,omitempty"`
 	// TargetRef is the destination reference for drag actions.
 	TargetRef string `json:"targetRef,omitempty"`
 	// Generation is optional; when set it must match the live document

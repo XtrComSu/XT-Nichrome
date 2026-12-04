@@ -47,7 +47,8 @@ type SelectOptionInput struct {
 	SessionID  string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
 	TabID      string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
 	SnapshotID string `json:"snapshotId,omitempty" jsonschema:"snapshot ID from browser_snapshot (defaults to latest snapshot)"`
-	Ref        string `json:"ref" jsonschema:"combobox/select @eN reference from browser_snapshot"`
+	Ref        string `json:"ref,omitempty" jsonschema:"combobox/select @eN reference from browser_snapshot (use instead of selector)"`
+	Selector   string `json:"selector,omitempty" jsonschema:"CSS selector addressing the select element, for pages that serve no accessibility tree (use instead of ref)"`
 	Value      string `json:"value" jsonschema:"option value attribute or visible option label/text to select"`
 	TimeoutMS  int    `json:"timeoutMs,omitempty" jsonschema:"action deadline in milliseconds"`
 }
@@ -57,7 +58,8 @@ type CheckInput struct {
 	SessionID  string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
 	TabID      string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
 	SnapshotID string `json:"snapshotId,omitempty" jsonschema:"snapshot ID from browser_snapshot (defaults to latest snapshot)"`
-	Ref        string `json:"ref" jsonschema:"checkbox, radio, or switch @eN reference from browser_snapshot"`
+	Ref        string `json:"ref,omitempty" jsonschema:"checkbox, radio, or switch @eN reference from browser_snapshot (use instead of selector)"`
+	Selector   string `json:"selector,omitempty" jsonschema:"CSS selector addressing the checkbox/radio (use instead of ref)"`
 	TimeoutMS  int    `json:"timeoutMs,omitempty" jsonschema:"action deadline in milliseconds"`
 }
 
@@ -346,32 +348,57 @@ func (s *Server) registerExtendedTools() {
 		Name:        "browser_emulate",
 		Description: "Dynamically adjust viewport dimensions (width, height, deviceScaleFactor), prefers-color-scheme ('dark'|'light'), prefers-reduced-motion, or offline network state on the active tab.",
 	}, s.handleEmulate)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "browser_tab_info",
+		Description: "Return the active (or specified) tab's currentUrl, title, document generation, and remembered snapshotId without taking a full accessibility snapshot.",
+	}, s.handleTabInfo)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "browser_wait_for_url",
+		Description: "Poll the active tab until its URL contains (or stops containing) a substring, useful after form submissions, logins, or client-side redirects.",
+	}, s.handleWaitForURL)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "browser_click_text",
+		Description: "Locate an actionable @eN element by visible text query and optional role (auto-snapshotting if needed) and click it in one humanized round-trip.",
+	}, s.handleClickText)
+}
+
+func normalizeRef(ref string) string {
+	return strings.TrimPrefix(strings.TrimSpace(ref), "@")
+}
+
+func (s *Server) resolveActionTarget(req *mcp.CallToolRequest, sessionID, tabID, snapshotID string, needSnapshot bool) (string, string, string, *types.APIError) {
+	sid, tid, apiErr := s.resolveSessionAndTab(req, sessionID, tabID)
+	if apiErr != nil {
+		return "", "", "", apiErr
+	}
+	if !needSnapshot {
+		return sid, tid, "", nil
+	}
+	return sid, tid, s.resolveSnapshotID(req, tid, snapshotID), nil
 }
 
 func (s *Server) handleHover(ctx context.Context, req *mcp.CallToolRequest, in HoverInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionHover,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
 		Generation: in.Generation,
 		TimeoutMS:  in.TimeoutMS,
 	})
 }
 
 func (s *Server) handleScroll(ctx context.Context, req *mcp.CallToolRequest, in ScrollInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	ref := normalizeRef(in.Ref)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, ref != "")
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
-	}
-	ref := strings.TrimPrefix(strings.TrimSpace(in.Ref), "@")
-	snapID := ""
-	if ref != "" {
-		snapID = s.resolveSnapshotID(req, tid, in.SnapshotID)
 	}
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionScroll,
@@ -384,14 +411,10 @@ func (s *Server) handleScroll(ctx context.Context, req *mcp.CallToolRequest, in 
 }
 
 func (s *Server) handlePressKey(ctx context.Context, req *mcp.CallToolRequest, in PressKeyInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	ref := normalizeRef(in.Ref)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, ref != "")
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
-	}
-	ref := strings.TrimPrefix(strings.TrimSpace(in.Ref), "@")
-	snapID := ""
-	if ref != "" {
-		snapID = s.resolveSnapshotID(req, tid, in.SnapshotID)
 	}
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionPress,
@@ -403,59 +426,58 @@ func (s *Server) handlePressKey(ctx context.Context, req *mcp.CallToolRequest, i
 }
 
 func (s *Server) handleSelectOption(ctx context.Context, req *mcp.CallToolRequest, in SelectOptionInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionSelect,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
+		Selector:   strings.TrimSpace(in.Selector),
 		Value:      in.Value,
 		TimeoutMS:  in.TimeoutMS,
 	})
 }
 
 func (s *Server) handleCheck(ctx context.Context, req *mcp.CallToolRequest, in CheckInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionCheck,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
+		Selector:   strings.TrimSpace(in.Selector),
 		TimeoutMS:  in.TimeoutMS,
 	})
 }
 
 func (s *Server) handleUncheck(ctx context.Context, req *mcp.CallToolRequest, in CheckInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionUncheck,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
+		Selector:   strings.TrimSpace(in.Selector),
 		TimeoutMS:  in.TimeoutMS,
 	})
 }
 
 func (s *Server) handleDrag(ctx context.Context, req *mcp.CallToolRequest, in DragInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionDrag,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
-		TargetRef:  strings.TrimPrefix(strings.TrimSpace(in.TargetRef), "@"),
+		Ref:        normalizeRef(in.Ref),
+		TargetRef:  normalizeRef(in.TargetRef),
 		TimeoutMS:  in.TimeoutMS,
 	})
 }
@@ -709,15 +731,14 @@ func (s *Server) handleStorage(ctx context.Context, req *mcp.CallToolRequest, in
 }
 
 func (s *Server) handleUploadFile(ctx context.Context, req *mcp.CallToolRequest, in UploadFileInput) (*mcp.CallToolResult, ActionOutput, error) {
-	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	sid, tid, snapID, apiErr := s.resolveActionTarget(req, in.SessionID, in.TabID, in.SnapshotID, true)
 	if apiErr != nil {
 		return nil, ActionOutput{}, FormatError(apiErr)
 	}
-	snapID := s.resolveSnapshotID(req, tid, in.SnapshotID)
 	return s.execAction(ctx, sid, tid, types.ActionRequest{
 		Kind:       types.ActionUpload,
 		SnapshotID: snapID,
-		Ref:        strings.TrimPrefix(strings.TrimSpace(in.Ref), "@"),
+		Ref:        normalizeRef(in.Ref),
 		Files:      in.Files,
 		TimeoutMS:  in.TimeoutMS,
 	})
@@ -798,4 +819,197 @@ func (s *Server) handleEmulate(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, types.EmulateResult{}, FormatError(apiErr)
 	}
 	return nil, *res, nil
+}
+
+// TabInfoInput is the input for browser_tab_info.
+type TabInfoInput struct {
+	SessionID string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
+	TabID     string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
+}
+
+// TabInfoOutput is the lightweight tab state returned by browser_tab_info.
+type TabInfoOutput struct {
+	SessionID  string `json:"sessionId"`
+	TabID      string `json:"tabId"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	Generation int64  `json:"generation"`
+	SnapshotID string `json:"snapshotId,omitempty"`
+}
+
+func (s *Server) handleTabInfo(_ context.Context, req *mcp.CallToolRequest, in TabInfoInput) (*mcp.CallToolResult, TabInfoOutput, error) {
+	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	if apiErr != nil {
+		return nil, TabInfoOutput{}, FormatError(apiErr)
+	}
+	tabs, apiErr := s.cfg.Manager.ListTabs(sid)
+	if apiErr != nil {
+		return nil, TabInfoOutput{}, FormatError(apiErr)
+	}
+	for _, t := range tabs {
+		if t.TabID == tid {
+			return nil, TabInfoOutput{
+				SessionID:  sid,
+				TabID:      tid,
+				URL:        t.CurrentURL,
+				Title:      t.Title,
+				Generation: t.Generation,
+				SnapshotID: s.resolveSnapshotID(req, tid, ""),
+			}, nil
+		}
+	}
+	return nil, TabInfoOutput{}, FormatError(&types.APIError{
+		Code:    types.CodeNotFound,
+		Message: "tab not found: " + tid,
+	})
+}
+
+// WaitForURLInput is the input for browser_wait_for_url.
+type WaitForURLInput struct {
+	SessionID   string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
+	TabID       string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
+	Contains    string `json:"contains,omitempty" jsonschema:"wait until the tab URL contains this substring"`
+	NotContains string `json:"notContains,omitempty" jsonschema:"wait until the tab URL does not contain this substring"`
+	TimeoutMS   int    `json:"timeoutMs,omitempty" jsonschema:"maximum wait time in milliseconds (default 10000, max 60000)"`
+}
+
+// WaitForURLOutput is the result returned by browser_wait_for_url.
+type WaitForURLOutput struct {
+	SessionID  string `json:"sessionId"`
+	TabID      string `json:"tabId"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	Generation int64  `json:"generation"`
+	ElapsedMS  int64  `json:"elapsedMs"`
+}
+
+func (s *Server) handleWaitForURL(ctx context.Context, req *mcp.CallToolRequest, in WaitForURLInput) (*mcp.CallToolResult, WaitForURLOutput, error) {
+	if in.Contains == "" && in.NotContains == "" {
+		return nil, WaitForURLOutput{}, FormatError(&types.APIError{
+			Code:    types.CodeInvalidRequest,
+			Message: "contains or notContains must be provided",
+		})
+	}
+	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	if apiErr != nil {
+		return nil, WaitForURLOutput{}, FormatError(apiErr)
+	}
+	timeout := time.Duration(in.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	if timeout > 60*time.Second {
+		timeout = 60 * time.Second
+	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+
+	for {
+		tabs, apiErr := s.cfg.Manager.ListTabs(sid)
+		if apiErr != nil {
+			return nil, WaitForURLOutput{}, FormatError(apiErr)
+		}
+		var current *types.TabInfo
+		for i := range tabs {
+			if tabs[i].TabID == tid {
+				current = &tabs[i]
+				break
+			}
+		}
+		if current == nil {
+			return nil, WaitForURLOutput{}, FormatError(&types.APIError{
+				Code:    types.CodeNotFound,
+				Message: "tab not found: " + tid,
+			})
+		}
+		okContains := in.Contains == "" || strings.Contains(current.CurrentURL, in.Contains)
+		okNotContains := in.NotContains == "" || !strings.Contains(current.CurrentURL, in.NotContains)
+		if okContains && okNotContains {
+			return nil, WaitForURLOutput{
+				SessionID:  sid,
+				TabID:      tid,
+				URL:        current.CurrentURL,
+				Title:      current.Title,
+				Generation: current.Generation,
+				ElapsedMS:  time.Since(start).Milliseconds(),
+			}, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, WaitForURLOutput{}, FormatError(&types.APIError{
+				Code:    types.CodeTimeout,
+				Message: "timed out waiting for URL condition (last URL: " + current.CurrentURL + ")",
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return nil, WaitForURLOutput{}, FormatError(&types.APIError{
+				Code:    types.CodeTimeout,
+				Message: "context cancelled while waiting for URL",
+			})
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// ClickTextInput is the input for browser_click_text.
+type ClickTextInput struct {
+	SessionID string `json:"sessionId,omitempty" jsonschema:"session ID (defaults to active session)"`
+	TabID     string `json:"tabId,omitempty" jsonschema:"tab ID (defaults to active tab)"`
+	Query     string `json:"query" jsonschema:"visible text substring to locate and click"`
+	Role      string `json:"role,omitempty" jsonschema:"optional accessibility role filter (e.g. button, link)"`
+	Button    string `json:"button,omitempty" jsonschema:"mouse button: left (default), right, or middle"`
+	TimeoutMS int    `json:"timeoutMs,omitempty" jsonschema:"action deadline in milliseconds"`
+}
+
+// ClickTextOutput combines the click action output with the matched element metadata.
+type ClickTextOutput struct {
+	ActionOutput
+	ClickedRef  string `json:"clickedRef"`
+	MatchedName string `json:"matchedName"`
+	MatchedRole string `json:"matchedRole"`
+}
+
+func (s *Server) handleClickText(ctx context.Context, req *mcp.CallToolRequest, in ClickTextInput) (*mcp.CallToolResult, ClickTextOutput, error) {
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, ClickTextOutput{}, FormatError(&types.APIError{
+			Code:    types.CodeInvalidRequest,
+			Message: "query must not be empty",
+		})
+	}
+	sid, tid, apiErr := s.resolveSessionAndTab(req, in.SessionID, in.TabID)
+	if apiErr != nil {
+		return nil, ClickTextOutput{}, FormatError(apiErr)
+	}
+	findCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	found, apiErr := s.cfg.Manager.Find(findCtx, sid, tid, types.FindRequest{
+		Query:          in.Query,
+		Role:           in.Role,
+		ActionableOnly: true,
+		Limit:          1,
+	})
+	if apiErr != nil {
+		return nil, ClickTextOutput{}, FormatError(apiErr)
+	}
+	if len(found.Matches) == 0 {
+		return nil, ClickTextOutput{}, FormatError(&types.APIError{
+			Code:    types.CodeNotFound,
+			Message: "no actionable element matched query: " + in.Query,
+		})
+	}
+	s.rememberSnapshot(req, sid, tid, found.SnapshotID)
+	match := found.Matches[0]
+	res, actOut, err := s.execAction(ctx, sid, tid, types.ActionRequest{
+		Kind:       types.ActionClick,
+		SnapshotID: found.SnapshotID,
+		Ref:        normalizeRef(match.Ref),
+		Button:     in.Button,
+		TimeoutMS:  in.TimeoutMS,
+	})
+	return res, ClickTextOutput{
+		ActionOutput: actOut,
+		ClickedRef:   match.Ref,
+		MatchedName:  match.Name,
+		MatchedRole:  match.Role,
+	}, err
 }

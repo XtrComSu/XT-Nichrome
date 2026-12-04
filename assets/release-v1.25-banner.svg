@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" role="img" aria-labelledby="title desc">
+  <title id="title">XT-Nichrome v1.25 Release Banner</title>
+  <desc id="desc">Obsidian instrument panel for XT-Nichrome v1.25 featuring Ni 28 badge, Real Chromium discovery, 45 MCP tools, Egress chain, and Ni-Cursor.</desc>
+
+  <!-- Outer chamfered obsidian frame -->
+  <path fill="#0A0A0A" stroke="#454545" stroke-width="2" d="M22 1h1061l36 36v201l-21 21H1V22z"/>
+  <path fill="none" stroke="#262626" d="M26 12h1052l29 29v191l-14 14H14V26z"/>
+  <path fill="#FF2E2E" d="M22 1h164l-5 5H17zM1083 1h10l26 26v10z"/>
+
+  <!-- Ni / 28 Badge -->
+  <g transform="translate(36 34)">
+    <path fill="#111113" stroke="#3F3F46" stroke-width="2" d="M14 1h120l26 26v126l-14 14H28L1 140V14z"/>
+    <path fill="none" stroke="#262626" d="M18 9h112l22 22v118l-10 10H32L9 136V18z"/>
+    <path fill="#FF2E2E" d="M134 9h6l16 16v6z"/>
+    <text x="20" y="34" fill="#FF5656" font-family="monospace" font-size="16" font-weight="bold">28</text>
+    <text x="80" y="106" text-anchor="middle" fill="#E8E6E3" font-family="monospace" font-size="64" font-weight="bold">Ni</text>
+    <path fill="#3F3F46" d="M28 138h104v2H28z"/>
+    <path fill="#FF2E2E" d="M28 138h36v2H28z"/>
+    <text x="80" y="156" text-anchor="middle" fill="#A1A1AA" font-family="monospace" font-size="12">NICKEL · v1.25</text>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <g font-family="monospace">
+    <text x="232" y="78" fill="#E8E6E3" font-size="40" font-weight="bold">XT-<tspan fill="#FF2E2E">NICHROME</tspan> <tspan fill="#A1A1AA" font-size="24">v1.25.0</tspan></text>
+    <text x="232" y="108" fill="#A1A1AA" font-size="15">Linux Chromium Service · Cached Real-Chromium Discovery · CLI / REST / MCP</text>
+  </g>
+
+  <!-- 4 Instrument Feature Tiles -->
+  <g transform="translate(232 134)" font-family="monospace">
+    <g transform="translate(0 0)">
+      <path fill="#111113" stroke="#353535" d="M10 1h186l12 12v62l-10 10H1V10z"/>
+      <path fill="#FF2E2E" d="M10 1h44v3H8z"/>
+      <text x="16" y="31" fill="#FF5656" font-size="12" font-weight="bold">01 / CHROMIUM</text>
+      <text x="16" y="54" fill="#E8E6E3" font-size="14" font-weight="bold">Real Chromium</text>
+      <text x="16" y="73" fill="#A1A1AA" font-size="12">Vivaldi-safe · Cached</text>
+    </g>
+    <g transform="translate(216 0)">
+      <path fill="#111113" stroke="#353535" d="M10 1h186l12 12v62l-10 10H1V10z"/>
+      <path fill="#FF2E2E" d="M10 1h44v3H8z"/>
+      <text x="16" y="31" fill="#FF5656" font-size="12" font-weight="bold">02 / MCP + REST</text>
+      <text x="16" y="54" fill="#E8E6E3" font-size="14" font-weight="bold">45 Tools · Doctor</text>
+      <text x="16" y="73" fill="#A1A1AA" font-size="12">Stdio · HTTP /mcp</text>
+    </g>
+    <g transform="translate(432 0)">
+      <path fill="#111113" stroke="#353535" d="M10 1h186l12 12v62l-10 10H1V10z"/>
+      <path fill="#FF2E2E" d="M10 1h44v3H8z"/>
+      <text x="16" y="31" fill="#FF5656" font-size="12" font-weight="bold">03 / EGRESS</text>
+      <text x="16" y="54" fill="#E8E6E3" font-size="14" font-weight="bold">Upstream Chain</text>
+      <text x="16" y="73" fill="#A1A1AA" font-size="12">Allowlist · SOCKS/HTTP</text>
+    </g>
+    <g transform="translate(648 0)">
+      <path fill="#111113" stroke="#353535" d="M10 1h186l12 12v62l-10 10H1V10z"/>
+      <path fill="#FF2E2E" d="M10 1h44v3H8z"/>
+      <text x="16" y="31" fill="#FF5656" font-size="12" font-weight="bold">04 / NI-CURSOR</text>
+      <text x="16" y="54" fill="#E8E6E3" font-size="14" font-weight="bold">Humanized UI</text>
+      <text x="16" y="73" fill="#A1A1AA" font-size="12">Wayland · Screen Handoff</text>
+    </g>
+  </g>
+</svg>

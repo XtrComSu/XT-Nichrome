@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,12 +234,34 @@ func (p *Process) Close() error {
 
 // NewContext creates an isolated browser context.
 func (p *Process) NewContext(ctx context.Context) (string, *types.APIError) {
+	return p.NewContextWithProxy(ctx, "", "")
+}
+
+// NewContextWithProxy creates an isolated context whose network traffic uses a
+// context-scoped proxy, independent of the process-wide --proxy-server.
+//
+// This is what makes per-session exit selection real inside a shared browser
+// process: an ephemeral session gets its own policy proxy (and therefore its own
+// upstream rotator and exit IP) while still sharing one Chromium binary, one
+// renderer sandbox and one font pack. proxyBypassList is passed verbatim; the
+// caller must pass "<-loopback>" (or an empty list plus loopback routing) so a
+// loopback destination cannot reach the proxy's own listener or skip it.
+//
+// An empty proxyServer keeps the process-wide configuration, which is what
+// NewContext does.
+func (p *Process) NewContextWithProxy(ctx context.Context, proxyServer, proxyBypassList string) (string, *types.APIError) {
 	var res struct {
 		BrowserContextID string `json:"browserContextId"`
 	}
-	err := p.conn.Call(ctx, "", "Target.createBrowserContext", map[string]any{
-		"disposeOnDetach": false,
-	}, &res)
+	params := map[string]any{"disposeOnDetach": false}
+	if proxyServer != "" {
+		// Chromium validates this as a proxy server URI; an IP literal is
+		// required because --host-resolver-rules has poisoned name resolution
+		// inside this process.
+		params["proxyServer"] = proxyServer
+		params["proxyBypassList"] = proxyBypassList
+	}
+	err := p.conn.Call(ctx, "", "Target.createBrowserContext", params, &res)
 	if err != nil {
 		return "", browserError(err)
 	}
@@ -395,4 +419,91 @@ func WriteFontConf(path, fontDir, cacheDir string) error {
 		return err
 	}
 	return os.WriteFile(path, []byte(tpl), 0o600)
+}
+
+func isRealChromiumBinary(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil && strings.Contains(strings.ToLower(resolved), "vivaldi") {
+		return false
+	}
+	return !strings.Contains(strings.ToLower(path), "vivaldi")
+}
+
+// ChromiumInfo describes the resolved Chromium binary and its discovery source.
+type ChromiumInfo struct {
+	Path   string `json:"path"`
+	Source string `json:"source"`
+}
+
+var (
+	chromiumOnce sync.Once
+	chromiumInfo ChromiumInfo
+)
+
+// InspectChromium resolves and caches the real Chromium binary and its source.
+func InspectChromium() ChromiumInfo {
+	chromiumOnce.Do(func() {
+		chromiumInfo = discoverChromium()
+	})
+	return chromiumInfo
+}
+
+// FindChromium locates a real Chromium (or non-Vivaldi Chrome) binary.
+// Preference order: XT_NICHROME_BROWSER env, newest Playwright Chromium
+// (chrome-linux64 or chrome-linux), system chromium, then non-Vivaldi Chrome.
+func FindChromium() string {
+	return InspectChromium().Path
+}
+
+func discoverChromium() ChromiumInfo {
+	if v := strings.TrimSpace(os.Getenv("XT_NICHROME_BROWSER")); v != "" && isRealChromiumBinary(v) {
+		return ChromiumInfo{Path: v, Source: "env"}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		base := filepath.Join(home, ".cache", "ms-playwright")
+		if entries, err := os.ReadDir(base); err == nil {
+			best := ""
+			bestRev := -1
+			for _, e := range entries {
+				name := e.Name()
+				if !strings.HasPrefix(name, "chromium-") || strings.Contains(name, "headless") {
+					continue
+				}
+				rev, err := strconv.Atoi(strings.TrimPrefix(name, "chromium-"))
+				if err != nil {
+					continue
+				}
+				for _, sub := range []string{"chrome-linux64", "chrome-linux"} {
+					cand := filepath.Join(base, name, sub, "chrome")
+					if isRealChromiumBinary(cand) && rev > bestRev {
+						best, bestRev = cand, rev
+					}
+				}
+			}
+			if best != "" {
+				return ChromiumInfo{Path: best, Source: "playwright"}
+			}
+		}
+	}
+	for _, name := range []string{"chromium", "chromium-browser"} {
+		if p, err := exec.LookPath(name); err == nil && isRealChromiumBinary(p) {
+			return ChromiumInfo{Path: p, Source: "path"}
+		}
+	}
+	for _, cand := range []string{
+		"/usr/bin/chromium",
+		"/usr/bin/chromium-browser",
+		"/snap/bin/chromium",
+		"/usr/bin/google-chrome-stable",
+		"/usr/bin/google-chrome",
+	} {
+		if isRealChromiumBinary(cand) {
+			return ChromiumInfo{Path: cand, Source: "system"}
+		}
+	}
+	return ChromiumInfo{}
 }

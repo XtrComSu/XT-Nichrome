@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/logo-word.svg" alt="XT-Nichrome — Ni, element 28" width="860">
+  <img src="assets/release-v1.25-banner.svg" alt="XT-Nichrome v1.25 — Ni, element 28" width="860">
 </p>
 
-# XT-Nichrome
+# XT-Nichrome (v1.25.0)
 
-XT-Nichrome is a Linux service for driving Chromium from a CLI, REST client, or MCP client. Use it to run browser tests against local fixtures, inspect pages through accessibility snapshots, and capture screenshots or PDFs. The optional **Ni-Cursor** displays a second pointer and guidance on supported Wayland desktops and in browser tabs.
+XT-Nichrome is a Linux service for driving real Chromium from a CLI, REST client, or MCP client. Use it to run browser tests against local fixtures, inspect pages through accessibility snapshots, and capture screenshots or PDFs. The optional **Ni-Cursor** displays a second pointer and guidance on supported Wayland desktops and in browser tabs.
 
 [Download](https://github.com/XtrComSu/XT-Nichrome/releases/latest) · [See it in action](#see-it-in-action) · [Quick start](#quick-start) · [Architecture](#architecture) · [MCP and REST](#mcp-and-rest) · [Benchmarks](#testing-and-benchmarks)
 
@@ -12,7 +12,7 @@ XT-Nichrome is a Linux service for driving Chromium from a CLI, REST client, or 
 | --- | --- | --- |
 | **CLI** | Shell scripts, local smoke tests, and interactive diagnosis | `bin/nichrome-cli` |
 | **REST** | Integration with a running service from any HTTP client | `bin/nichrome` · `/v1/*` |
-| **MCP over stdio** | A client-managed local process with 37 tools, 4 resources, and 3 prompts | `bin/nichrome-mcp` |
+| **MCP over stdio** | A client-managed local process with 45 tools, 4 resources, and 3 prompts | `bin/nichrome-mcp` |
 | **MCP over HTTP** | A running daemon shared by REST and MCP clients | `bin/nichrome -mcp-http` · `/mcp` |
 | **Ni-Cursor** | Optional visual guidance and selection responses | `bin/nichrome-cursor` |
 | **Screen handoff** | Share a desktop snapshot and pointer position from Hyprland | `bin/nichrome-screen` |
@@ -36,13 +36,13 @@ This capture uses the local form fixture with documentation styling. XT-Nichrome
 
 ![Horizontal bar chart of 37 MCP tools by capability. Sessions and tabs 6, navigation and inspection 7, page interactions 10, page data and diagnostics 11, companion controls 3.](docs/diagrams/mcp-tool-inventory.svg)
 
-Stdio and HTTP expose the same tool inventory, along with four resources and three prompts. [Full MCP tool reference](docs/MCP.md#2-complete-37-tool-inventory)
+Stdio and HTTP expose the same tool inventory, along with four resources and three prompts. [Full MCP tool reference](docs/MCP.md#2-complete-45-tool-inventory) · [User & Developer Guide](docs/GUIDE.md)
 
 ## Quick start
 
 The [GitHub release](https://github.com/XtrComSu/XT-Nichrome/releases/latest) provides source archives and a Linux x86-64 bundle with checksums. The bundle contains the daemon, CLI, stdio MCP server, fixture server, and Ni-Cursor commands. Follow the [installation guide](docs/INSTALL.md) for Chromium and the font pack. For the native Ni-Cursor overlay, build with `make cursor` and the Wayland development packages.
 
-Run a form smoke test on a loopback fixture. You need Go 1.25 or later, Chromium, Python 3 with FontTools for the daemon's font pack, and `jq` for the shell example. See the installation guide for platform packages and the Chromium build used by the project. [Installation guide](docs/INSTALL.md)
+Run a form smoke test on a loopback fixture. You need Go 1.25 or later, real Chromium (Playwright `chromium-*` with `chrome-linux64`/`chrome-linux` or system `chromium`; symlinks resolving to Vivaldi are automatically skipped), Python 3 with FontTools for the daemon's font pack, and `jq` for the shell example. See the installation guide for platform packages and the Chromium build used by the project. [Installation guide](docs/INSTALL.md)
 
 From the repository root, build the binaries and start the fixture server in the first terminal.
 
@@ -182,6 +182,17 @@ For a persistent test session, open one with a dedicated profile ID. Use the sam
 
 The REST JSON decoder rejects unknown fields, duplicate keys, and trailing data. The default request-body limit is 1 MiB. The endpoint reference documents the expected body and response for each verb. [REST API reference](docs/API.md)
 
+### Real-Chromium Resolution & Diagnostics (`v1.25`)
+
+![Real-Chromium discovery pipeline rejecting Vivaldi symlinks and headless shells.](docs/diagrams/chromium-resolution.svg)
+
+`browser.InspectChromium()` caches the resolved Chromium binary (`sync.Once`), supports both `chrome-linux64` and `chrome-linux` Playwright layouts, and explicitly rejects symlinks resolving to Vivaldi. Verify your host anytime with:
+
+```sh
+./bin/nichrome-cli version
+./bin/nichrome-cli doctor -json
+```
+
 ### Troubleshooting
 
 | Symptom | What to check |
@@ -219,6 +230,10 @@ The accessibility timings cover different outputs. Direct CDP fetches the raw ac
 ![Bar chart showing 147.3 ms to the first direct CDP reply and 545.2 ms to the first XT-Nichrome session and tab.](docs/diagrams/startup-latency.svg)
 
 The direct run measures Chromium launch through the first successful DevTools reply. The service run starts after the daemon is ready and measures Chromium startup plus session and tab creation. Each value comes from one timed setup.
+
+### Core package test latency (`v1.25`)
+
+![Bar chart of measured core package test timings in milliseconds.](docs/diagrams/v125-latency-bench.svg)
 
 ### Resident process memory
 

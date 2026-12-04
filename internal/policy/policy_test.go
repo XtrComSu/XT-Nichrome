@@ -242,3 +242,46 @@ func TestAllowPublicWithSSRFProtection(t *testing.T) {
 		t.Fatal("loopback IP must remain blocked when allowPrivate is false")
 	}
 }
+
+// TestCheckEgressHTTPSOnCustomPortIsAdmittable guards a defect where the scheme
+// was inferred from the port alone: an "https://host:8443" rule could never
+// authorize anything, because for a non-443 port the inferred scheme is always
+// "http" and schemeMatch("https","http") is false. HTTPS on a non-default port is
+// a normal internal-service shape, so refusing it silently was a real gap.
+func TestCheckEgressHTTPSOnCustomPortIsAdmittable(t *testing.T) {
+	p, err := New([]string{"https://127.0.0.1:8443"}, true)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// CONNECT cannot know the inner protocol, so an exact host:port rule admits it.
+	if d := p.CheckEgress("127.0.0.1", 8443); !d.Allowed {
+		t.Fatalf("https rule on :8443 was not admitted: %s", d.Reason)
+	}
+	// The scheme-explicit form agrees for the matching scheme.
+	if d := p.CheckEgressScheme("127.0.0.1", 8443, "https"); !d.Allowed {
+		t.Fatalf("explicit https on :8443 was not admitted: %s", d.Reason)
+	}
+	// A different port is still refused: the relaxation is per-rule, not global.
+	if d := p.CheckEgress("127.0.0.1", 8444); d.Allowed {
+		t.Fatal("a port with no rule was admitted")
+	}
+	// A different host on the same port is still refused.
+	if d := p.CheckEgress("127.0.0.2", 8443); d.Allowed {
+		t.Fatal("a host with no rule was admitted")
+	}
+}
+
+// TestCheckEgressSchemeStillEnforcesScheme proves the explicit form is not a
+// blanket allow: an http rule does not authorize an https request.
+func TestCheckEgressSchemeStillEnforcesScheme(t *testing.T) {
+	p, err := New([]string{"http://127.0.0.1:8080"}, true)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if d := p.CheckEgressScheme("127.0.0.1", 8080, "http"); !d.Allowed {
+		t.Fatalf("http on :8080 not admitted: %s", d.Reason)
+	}
+	if d := p.CheckEgressScheme("127.0.0.1", 8080, "https"); d.Allowed {
+		t.Fatal("an https request was admitted by an http-only rule")
+	}
+}

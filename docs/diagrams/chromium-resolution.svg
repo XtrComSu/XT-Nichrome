@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 280" role="img" aria-labelledby="title desc">
+  <title id="title">v1.25 Real Chromium Resolution Pipeline</title>
+  <desc id="desc">How browser.InspectChromium resolves real Chromium while rejecting Vivaldi symlinks and headless shells.</desc>
+  <path d="M17 1h838l24 24v238l-16 16H1V17z" fill="#0A0A0A" stroke="#454545"/>
+  <path d="M17 1h120v3H15z" fill="#FF2E2E"/>
+  <g font-family="monospace">
+    <text x="32" y="38" fill="#FF5656" font-size="16" font-weight="bold">Ni / 28</text>
+    <text x="127" y="38" fill="#E8E6E3" font-size="18" font-weight="bold">v1.25 Real-Chromium Discovery (sync.Once cached)</text>
+    <text x="32" y="66" fill="#A1A1AA" font-size="13">browser.InspectChromium() · rejects headless_shell and symlinks resolving to Vivaldi</text>
+
+    <!-- 4 ordered stages -->
+    <g transform="translate(32 92)">
+      <path fill="#111113" stroke="#3F3F46" d="M8 1h170l10 10v78l-8 8H1V8z"/>
+      <text x="14" y="28" fill="#FF5656" font-size="12" font-weight="bold">1. ENV OVERRIDE</text>
+      <text x="14" y="52" fill="#E8E6E3" font-size="13">XT_NICHROME_BROWSER</text>
+      <text x="14" y="76" fill="#A1A1AA" font-size="11">source: "env"</text>
+    </g>
+    <path d="M224 140h22" stroke="#FF4545" stroke-width="2"/>
+    <g transform="translate(248 92)">
+      <path fill="#111113" stroke="#3F3F46" d="M8 1h178l10 10v78l-8 8H1V8z"/>
+      <text x="14" y="28" fill="#FF5656" font-size="12" font-weight="bold">2. PLAYWRIGHT CACHE</text>
+      <text x="14" y="52" fill="#E8E6E3" font-size="13">chrome-linux64 / linux</text>
+      <text x="14" y="76" fill="#A1A1AA" font-size="11">source: "playwright"</text>
+    </g>
+    <path d="M448 140h22" stroke="#FF4545" stroke-width="2"/>
+    <g transform="translate(472 92)">
+      <path fill="#111113" stroke="#3F3F46" d="M8 1h162l10 10v78l-8 8H1V8z"/>
+      <text x="14" y="28" fill="#FF5656" font-size="12" font-weight="bold">3. PATH LOOKUP</text>
+      <text x="14" y="52" fill="#E8E6E3" font-size="13">chromium / browser</text>
+      <text x="14" y="76" fill="#A1A1AA" font-size="11">source: "path"</text>
+    </g>
+    <path d="M648 140h22" stroke="#FF4545" stroke-width="2"/>
+    <g transform="translate(672 92)">
+      <path fill="#111113" stroke="#3F3F46" d="M8 1h162l10 10v78l-8 8H1V8z"/>
+      <text x="14" y="28" fill="#FF5656" font-size="12" font-weight="bold">4. SYSTEM CHROME</text>
+      <text x="14" y="52" fill="#E8E6E3" font-size="13">/usr/bin/chromium*</text>
+      <text x="14" y="76" fill="#A1A1AA" font-size="11">source: "system"</text>
+    </g>
+
+    <!-- Rejection bar -->
+    <path fill="#1A0B0B" stroke="#FF2E2E" d="M32 210h816v38H32z"/>
+    <text x="48" y="234" fill="#FF5656" font-size="13" font-weight="bold">GUARD:</text>
+    <text x="110" y="234" fill="#E8E6E3" font-size="13">filepath.EvalSymlinks(cand) containing "vivaldi" is rejected (e.g. google-chrome -&gt; /opt/vivaldi/vivaldi)</text>
+  </g>
+</svg>

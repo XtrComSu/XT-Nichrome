@@ -48,6 +48,32 @@
 // "<-loopback>" token to that same flag. Either way the proxy refuses loopback
 // origins whenever AllowPrivate() is false, so an escaped loopback request is
 // still denied at the boundary.
+//
+// # Upstream chains
+//
+// Options.Upstreams attaches a pool of upstream proxies (HTTP CONNECT, HTTPS
+// CONNECT, SOCKS5, SOCKS5H, or an explicit direct hop) and rotates which one an
+// admitted connection leaves through. Three rules make that safe:
+//
+//   - Policy is still enforced Go-side. Attaching an upstream does not move,
+//     shorten or delegate the admission path: CheckEgress runs on the
+//     destination name, the name is resolved here, CheckIPs runs on every
+//     resolved address, and only then is a proxy contacted. A pool member that
+//     resolves names on its own behalf cannot widen what the browser reaches.
+//   - SOCKS5H is resolved and checked locally. The protocol exists to let the
+//     proxy resolve the name, and DialThrough does that when used directly, but
+//     the Proxy layer never hands a name to it: it resolves locally, applies
+//     CheckIPs, refuses on a prohibited answer, and passes an IP literal
+//     instead of the name. Remote resolution therefore cannot return an address
+//     the Go side never saw, which is what a rebinding answer would be.
+//   - Credentials are never logged. Event.Upstream carries a pool member's
+//     label only, Upstream.String() and every error path drop the password, and
+//     the Proxy-Authorization header is only ever written to the upstream
+//     socket.
+//
+// The sticky key in X-Xtn-Egress-Key (falling back to Options.Key, then to the
+// destination host) selects which exit a request uses; it is consumed here and
+// stripped before the request is forwarded, so the origin never sees it.
 package egress
 
 import (
@@ -80,6 +106,10 @@ type Event struct {
 	IPs        []string
 	Status     int
 	DurationMS int64
+	// Upstream is the label of the upstream exit used for the connection, or
+	// "" when the proxy dialed direct. It is the label only: no user name, no
+	// password and no proxy URL is ever placed here.
+	Upstream string
 }
 
 // Stats is a point-in-time snapshot of proxy counters.
@@ -106,6 +136,17 @@ type Options struct {
 	// Resolver resolves names for the proxy. Optional; defaults to
 	// net.DefaultResolver. Injected in tests to simulate hostile DNS answers.
 	Resolver *net.Resolver
+	// Upstreams, when non-nil, sends admitted connections out through a rotating
+	// pool of upstream proxies instead of dialing direct. nil keeps the plain
+	// direct behaviour. Policy checks are unaffected: they still run here, on
+	// the destination name and on every locally resolved address.
+	Upstreams *Rotator
+	// Key is the default sticky rotation key for this proxy, used when a request
+	// carries no X-Xtn-Egress-Key header. One proxy per session is the intended
+	// deployment, so an ephemeral session that cannot inject headers into a
+	// tunnelled HTTPS request still gets its own sticky exit. Empty = fall back
+	// to the normalized destination host, which is the pre-Key behaviour.
+	Key string
 }
 
 const (
@@ -126,6 +167,8 @@ type Proxy struct {
 	log         func(Event)
 	dialTimeout time.Duration
 	resolver    *net.Resolver
+	rotator     *Rotator
+	key         string
 
 	startOnce sync.Once
 	closeOnce sync.Once
@@ -170,6 +213,8 @@ func New(opts Options) (*Proxy, error) {
 		log:         opts.Log,
 		dialTimeout: timeout,
 		resolver:    res,
+		rotator:     opts.Upstreams,
+		key:         clipKey(opts.Key),
 		conns:       make(map[net.Conn]struct{}),
 	}
 	p.srv = &http.Server{
@@ -193,6 +238,52 @@ func (p *Proxy) Addr() string { return p.addr }
 
 // URL returns the proxy URL the browser should be launched with.
 func (p *Proxy) URL() string { return "http://" + p.addr }
+
+// Key returns the configured default sticky rotation key, empty when unset.
+func (p *Proxy) Key() string { return p.key }
+
+// Rotator returns the configured upstream rotator, or nil when the proxy dials
+// direct. It is the same pointer passed in Options.Upstreams, so a manager can
+// read Stats or force Rotate without keeping a second reference.
+func (p *Proxy) Rotator() *Rotator { return p.rotator }
+
+// DrainConns closes every tracked client-side connection and returns how many
+// it closed, leaving the listener and the http.Server serving.
+//
+// It exists because a browser keeps a socket pool per origin: after the rotator
+// reassigns an exit IP, live CONNECT tunnels keep riding the previous upstream
+// until Chromium decides to reconnect, so the new exit is never actually used.
+// Draining forces the next request through a freshly assigned upstream.
+//
+// The registry also holds outbound (upstream) conns for teardown. Only the
+// client-side ones are closed here — and only they are counted — because closing
+// the browser side is what ends a request: the splice loop then sees EOF on its
+// client direction, half-closes and closes the upstream conn on its own. The
+// outbound entries stay tracked so a later Close() can still kill them if a
+// splice is wedged.
+//
+// The snapshot-then-close pattern matches Close(), but neither the closed flag
+// nor the listener is touched, so the proxy keeps serving. Calling it twice, or
+// concurrently with live traffic, is safe: a conn closed by the request path is
+// already unregistered and is not counted twice.
+func (p *Proxy) DrainConns() int {
+	p.mu.Lock()
+	victims := make([]net.Conn, 0, len(p.conns))
+	for c := range p.conns {
+		mc, ok := c.(*managedConn)
+		if !ok || !mc.counts {
+			continue
+		}
+		victims = append(victims, c)
+		delete(p.conns, c)
+	}
+	p.mu.Unlock()
+
+	for _, c := range victims {
+		_ = c.Close()
+	}
+	return len(victims)
+}
 
 // Close stops accepting, terminates active connections (including hijacked
 // tunnels) and unblocks every copy loop. It is idempotent and returns nil.
@@ -244,11 +335,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.writeStatus(w, http.StatusInternalServerError, "internal proxy error")
 		}
 	}()
+	// The sticky key is consumed here and must never travel onward: a forwarded
+	// request would otherwise copy the header to the origin. The value is
+	// captured first, then stripped from the request map, and passed down
+	// explicitly rather than left where a future copyHeaders call could reach it.
+	reqKey := clipKey(r.Header.Get(egressKeyHeader))
+	stripEgressKey(r.Header)
 	if r.Method == http.MethodConnect {
-		p.handleConnect(w, r, start)
+		p.handleConnect(w, r, start, reqKey)
 		return
 	}
-	p.handleForward(w, r, start)
+	p.handleForward(w, r, start, reqKey)
 }
 
 // ChromiumFlags returns the launch flags that make p the browser's only egress

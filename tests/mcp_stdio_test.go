@@ -36,13 +36,13 @@ func TestMCPStdioSubprocessRoundTrip(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// 1. Verify all 37 tools are advertised over stdio.
+	// 1. Verify all 42 tools are advertised over stdio.
 	toolsRes, err := sess.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(toolsRes.Tools) != 37 {
-		t.Fatalf("expected 37 MCP tools over stdio, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 42 {
+		t.Fatalf("expected 42 MCP tools over stdio, got %d", len(toolsRes.Tools))
 	}
 
 	// 2. Verify all 4 resources and 3 prompts are advertised over stdio.

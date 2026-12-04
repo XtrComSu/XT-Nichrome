@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/xtrcom/xt-nichrome/internal/browser"
 	"github.com/xtrcom/xt-nichrome/internal/egress"
+	"github.com/xtrcom/xt-nichrome/internal/egressctl"
 	"github.com/xtrcom/xt-nichrome/internal/mcpserver"
 	"github.com/xtrcom/xt-nichrome/internal/policy"
 	"github.com/xtrcom/xt-nichrome/internal/sessions"
@@ -52,6 +52,20 @@ type options struct {
 	persistent   int
 	tabs         int
 	fontsDir     string
+
+	// Upstream proxy pool and exit rotation.
+	upstreams      string
+	upstreamFile   string
+	rotation       string
+	stickyTTL      time.Duration
+	rotateCooldown time.Duration
+	staleAfter     int
+
+	// Human-verification solver sidecars.
+	captchaVision  string
+	captchaAudio   string
+	captchaDebug   string
+	captchaTimeout time.Duration
 }
 
 func run() error {
@@ -70,6 +84,17 @@ func run() error {
 	flag.IntVar(&opt.persistent, "max-persistent", 2, "maximum concurrent persistent sessions")
 	flag.IntVar(&opt.tabs, "max-tabs", 4, "maximum tabs per session")
 	flag.StringVar(&opt.fontsDir, "fonts-dir", defaultFontsDir(), "directory holding the Windows-shaped font pack")
+
+	flag.StringVar(&opt.upstreams, "upstreams", "", "comma-separated upstream proxies: http://user:pass@host:port, socks5h://host:port, direct")
+	flag.StringVar(&opt.upstreamFile, "upstream-file", "", "file with one upstream proxy spec per line")
+	flag.StringVar(&opt.rotation, "rotation", "sticky", "exit rotation policy: sticky | round-robin | random | least-fails")
+	flag.DurationVar(&opt.stickyTTL, "sticky-ttl", 10*time.Minute, "how long a sticky key keeps its exit")
+	flag.DurationVar(&opt.rotateCooldown, "upstream-cooldown", 60*time.Second, "how long a failing upstream stays benched")
+	flag.IntVar(&opt.staleAfter, "upstream-stale-after", 3, "consecutive failures before benching (0 = never)")
+	flag.StringVar(&opt.captchaVision, "captcha-vision-url", "", "local vision sidecar URL for image challenges")
+	flag.StringVar(&opt.captchaAudio, "captcha-audio-url", "", "local audio sidecar URL for audio challenges")
+	flag.StringVar(&opt.captchaDebug, "captcha-debug-dir", "", "directory for captured challenge frames")
+	flag.DurationVar(&opt.captchaTimeout, "captcha-timeout", 90*time.Second, "default deadline for one solve")
 	flag.Parse()
 
 	logger := newLogger(opt.logLevel)
@@ -142,6 +167,24 @@ func run() error {
 		return err
 	}
 
+	// Per-session egress. Built even with no pool so every session gets its own
+	// policy proxy; a pool only changes where the bytes leave from.
+	egressCtl, err := egressctl.New(egressctl.Config{
+		Policy:      pol,
+		Specs:       collectUpstreamSpecs(opt.upstreams, opt.upstreamFile),
+		Rotation:    egress.RotationPolicy{Mode: egress.RotationMode(opt.rotation), StickyTTL: opt.stickyTTL, StaleAfter: opt.staleAfter, Cooldown: opt.rotateCooldown},
+		DialTimeout: 15 * time.Second,
+		Log: func(e egress.Event) {
+			if !e.Allowed {
+				logger.Info("egress denied", "host", e.Host, "port", e.Port, "reason", e.Reason)
+			}
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("per-session egress: %w", err)
+	}
+	defer egressCtl.Close()
+
 	mgr, err := sessions.New(sessions.Config{
 		Limits: sessions.Limits{
 			MaxEphemeralSessions:  opt.ephemeral,
@@ -151,14 +194,19 @@ func run() error {
 			IdleTimeout:           opt.idle,
 			OperationTimeout:      45 * time.Second,
 		},
-		BrowserPath:  opt.browser,
-		Headless:     opt.headless,
-		ProfileRoot:  filepath.Join(stateDir, "profiles"),
-		FontConfPath: fontConf,
-		Persona:      persona,
-		ProxyURL:     proxy.URL(),
-		Policy:       pol,
-		TempRoot:     tempRoot,
+		BrowserPath:      opt.browser,
+		Headless:         opt.headless,
+		ProfileRoot:      filepath.Join(stateDir, "profiles"),
+		FontConfPath:     fontConf,
+		Persona:          persona,
+		ProxyURL:         proxy.URL(),
+		Policy:           pol,
+		TempRoot:         tempRoot,
+		Egress:           egressCtl,
+		CaptchaVisionURL: opt.captchaVision,
+		CaptchaAudioURL:  opt.captchaAudio,
+		CaptchaDebugDir:  opt.captchaDebug,
+		CaptchaTimeout:   opt.captchaTimeout,
 	})
 	if err != nil {
 		return err
@@ -264,45 +312,34 @@ func defaultFontsDir() string {
 }
 
 func defaultBrowserPath() string {
-	if v := os.Getenv("XT_NICHROME_BROWSER"); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		base := filepath.Join(home, ".cache", "ms-playwright")
-		if entries, err := os.ReadDir(base); err == nil {
-			best := ""
-			bestRev := -1
-			for _, e := range entries {
-				name := e.Name()
-				if !strings.HasPrefix(name, "chromium-") {
-					continue
-				}
-				rev, err := strconv.Atoi(strings.TrimPrefix(name, "chromium-"))
-				if err != nil {
-					continue
-				}
-				cand := filepath.Join(base, name, "chrome-linux", "chrome")
-				if _, err := os.Stat(cand); err != nil {
-					continue
-				}
-				if rev > bestRev {
-					best, bestRev = cand, rev
-				}
-			}
-			if best != "" {
-				return best
-			}
+	return browser.FindChromium()
+}
+
+// collectUpstreamSpecs merges the -upstreams flag with a spec file.
+//
+// The file form exists because a real pool is many credentialed lines, and a
+// credential on a command line is readable by every process on the host through
+// /proc. Blank lines and #-comments are ignored so the file can be annotated.
+func collectUpstreamSpecs(flagValue, path string) []string {
+	var specs []string
+	for _, part := range strings.Split(flagValue, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			specs = append(specs, p)
 		}
 	}
-	for _, cand := range []string{
-		"/usr/bin/google-chrome-stable", "/usr/bin/google-chrome",
-		"/usr/bin/chromium", "/usr/bin/chromium-browser",
-		"/snap/bin/chromium",
-	} {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			return cand
-		}
+	if path == "" {
+		return specs
 	}
-	return ""
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return specs
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		specs = append(specs, line)
+	}
+	return specs
 }
